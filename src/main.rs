@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 mod desk;
+mod fat;
 mod fs;
 mod gfx;
 mod hal;
@@ -62,6 +63,7 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
                 dirty = true
             }
         }
+        dirty |= ui.hover(io.x, io.y);
         dirty |= ui.step();
         let now = ticks() / 100;
         let clock = second != now;

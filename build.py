@@ -20,10 +20,11 @@ if not (sysroot/'lib/rustlib'/target/'lib').exists():
     with tarfile.open(archive) as t: t.extractall(out,filter='data')
     src=out/pkg['xz_url'].split('/')[-1][:-7]/('rust-std-'+target)/'lib'
     shutil.copytree(src,sysroot/'lib',dirs_exist_ok=True)
-import art
+import art,seed
+seed.generate()
 from PIL import Image,ImageFont,ImageDraw
 with (out/'font').open('wb') as f:
-    for size,weight in [(14,580),(17,700),(28,740)]:
+    for size,weight in [(14,580),(17,700)]:
         font=ImageFont.truetype('assets/Manrope.ttf',size)
         font.set_variation_by_axes([weight])
         for c in map(chr,range(32,127)):

@@ -1,0 +1,25 @@
+Files
+N creates a file. R renames. D duplicates.
+Delete moves a file to Trash. T opens Trash.
+Return opens a file or restores it from Trash.
+Delete in Trash permanently clears that slot.
+
+Writer
+Changes are live. Use Left and Right to edit.
+Files hold up to 2048 ASCII bytes each.
+
+Desktop
+F11 changes desks. F12 finds apps or files.
+Use Ctrl+U to center a snapped window.
+Hover on a dock icon to see its shortcut.
+
+Terminal
+Type help and press Return for commands.
+File names are case sensitive.
+
+Player
+Space plays or pauses. Arrows seek a second.
+
+Network
+Enter sends a local ICMP echo request.
+Space toggles the loopback interface.

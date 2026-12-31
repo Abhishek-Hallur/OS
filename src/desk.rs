@@ -16,6 +16,7 @@ pub struct Desk {
     order: [usize; 11],
     space: usize,
     pub drag: Option<(i32, i32)>,
+    hovered: usize,
     theme: usize,
     ram: usize,
     frames: u64,
@@ -50,6 +51,7 @@ impl Desk {
             order: core::array::from_fn(|i| 10 - i),
             space: 0,
             drag: None,
+            hovered: 11,
             theme: 0,
             ram,
             frames: 0,
@@ -270,6 +272,7 @@ impl Desk {
         }else{o.set("File unavailable")},
         "clear"|""=>{},_=>o.set("Unknown command. Try help.")
     }
+
         self.cmd.len = 0;
         log("SHELL\n")
     }
@@ -450,6 +453,15 @@ impl Desk {
             break;
         }
     }
+    pub fn hover(&mut self, x: i32, y: i32) -> bool {
+        let prev = self.hovered;
+        self.hovered = if (683..742).contains(&y) && (192..830).contains(&x) {
+            ((x - 192) / 58) as usize
+        } else {
+            11
+        };
+        prev != self.hovered
+    }
     pub fn step(&mut self) -> bool {
         let t = ticks();
         let replies = crate::net::REPLIES
@@ -524,7 +536,7 @@ impl Desk {
                 (0xf8f9fe, 0x1c2540, 0x576584, 0x3358c7)
             };
             for k in (1..8).rev() {
-                g.rect(
+                g.paint(
                     x - k * 2,
                     y - k + 4,
                     w + k * 4,
@@ -532,6 +544,7 @@ impl Desk {
                     18 + k,
                     0x090c29,
                     15,
+                    true,
                 )
             }
             g.rect(x, y, w, 444, 18, bg, 256);
@@ -881,7 +894,22 @@ impl Desk {
         g.rect(181, 673, 660, 80, 25, 0xdbe5ff, 72);
         for i in 0..11 {
             let x = 198 + i as i32 * 58;
-            g.icon(x, 688, i);
+            if self.hovered == i {
+                g.rect(x - 38, 631, 125, 34, 10, 0x141c31, 242);
+                g.text(
+                    x - 25,
+                    638,
+                    fmt(format_args!(
+                        "F{}   {}",
+                        if i == 10 { 12 } else { i + 1 },
+                        APPS[i]
+                    ))
+                    .str(),
+                    0,
+                    WHITE,
+                );
+            }
+            g.icon(x, if self.hovered == i { 683 } else { 688 }, i);
             if self.windows[i].desk == self.space {
                 g.rect(x + 20, 739, 6, 6, 3, WHITE, 256)
             }

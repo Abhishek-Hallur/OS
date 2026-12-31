@@ -30,6 +30,9 @@ impl Canvas {
         }
     }
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, t: u32) {
+        self.paint(x, y, w, h, r, c, t, false)
+    }
+    pub fn paint(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, t: u32, border: bool) {
         for v in y.max(0)..(y + h).min(768) {
             let dy = (r - (v - y).min(y + h - v - 1)).max(0);
             let mut d = 0;
@@ -42,7 +45,11 @@ impl Canvas {
             if t == 256 {
                 row.fill(c)
             } else {
-                for p in row {
+                let len = row.len();
+                // The opaque window covers the center of each shadow.
+                let skip = border && v - y >= 32 && y + h - v >= 44 && len > 80;
+                let (left, rest) = row.split_at_mut(if skip { 40 } else { len });
+                for p in left.iter_mut().chain(rest.iter_mut().rev().take(40)) {
                     *p = mix(*p, c, t)
                 }
             }

@@ -70,12 +70,8 @@ impl Volume {
                 trash: false,
             }; 8],
         };
-        for (name,s) in [
-        ("Welcome.txt","Welcome to Luma\n\nF1 through F10 open the dock apps.\nF11 switches desks. F12 finds apps and files.\n\nDrag a title bar or use Ctrl+L / Ctrl+R to snap.\nTab raises the next window. Esc closes it.\n\nThis session lives in RAM. Reboot clears edits."),
-        ("Shortcuts.txt","Files\nN creates a file. R renames. D duplicates.\nDelete moves a file to Trash. T opens Trash.\nReturn opens a file or restores it from Trash.\n\nWriter\nChanges are live. Use Left and Right to edit."),
-        ("Ideas.md","# Ideas\n\n- Explore the second desktop\n- Try help in Terminal"),
-        ("Journal.txt","Today I built a new world.\n")
-    ]{v.add(name,s);}
+        crate::fat::import(include_bytes!("../out/seed.img"), &mut v).expect("bad boot volume");
+        crate::hal::log("FAT12\n");
         v
     }
     pub fn find(&self, s: &str) -> Option<usize> {

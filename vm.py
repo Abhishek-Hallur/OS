@@ -7,9 +7,10 @@ log=Path('out/boot.log')
 log.write_bytes(b'')
 Path('out/firmware.fd').write_bytes((q/'share/edk2-i386-vars.fd').read_bytes()+(q/'share/edk2-x86_64-code.fd').read_bytes())
 args=[q/'qemu-system-x86_64.exe','-accel','tcg,thread=single','-m','192','-smp','1','-nic','none','-no-reboot','-boot','d','-vga','std','-bios','out/firmware.fd','-cdrom','out/Luma.iso','-debugcon','file:out/boot.log','-monitor','stdio','-serial','none','-display','none']
+if 'q35' in sys.argv:args.extend(['-machine','q35'])
 if 'debug' in sys.argv: args.extend(['-d','int','-D','out/irq.log'])
 if 'small' in sys.argv:args[args.index('192')]='96'
-if 'run' in sys.argv:args[-1]='sdl'
+if 'run' in sys.argv:args[args.index('-display')+1]='sdl'
 start=time.perf_counter()
 p=sp.Popen(args,stdin=sp.PIPE,stdout=sp.DEVNULL,creationflags=sp.BELOW_NORMAL_PRIORITY_CLASS)
 def send(s):
@@ -17,7 +18,7 @@ def send(s):
     p.stdin.flush()
 def wait(mark):
     while mark not in log.read_text():
-        if '!' in log.read_text() or p.poll()!=None or time.perf_counter()-start>20: raise RuntimeError(log.read_text())
+        if 'PANIC' in log.read_text() or '!' in log.read_text() or p.poll()!=None or time.perf_counter()-start>20: raise RuntimeError(log.read_text())
         time.sleep(.004)
     return round((time.perf_counter()-start)*1000)
 try:
@@ -42,12 +43,13 @@ try:
         import checks
         checks.regression(send,wait)
 finally:
-    if p.poll()==None:
-        send('screendump out/end.ppm')
-        time.sleep(.3)
-        send('quit')
-        try:p.wait(2)
-        except sp.TimeoutExpired:p.kill()
+    if p.poll() is None:
+        try:
+            send('quit')
+            p.wait(2)
+        except (BrokenPipeError,sp.TimeoutExpired):
+            p.kill()
+            p.wait()
     print(log.read_text())
 
 
