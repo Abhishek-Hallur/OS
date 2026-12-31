@@ -62,6 +62,8 @@ pub struct TaskContext {
     pub heap: usize,
     pub len: usize,
     pub owned: u16,
+    pub snap: [u8; 2048],
+    pub use_snap: bool,
     handles: [HandleEntry; MAX_HANDLES],
 }
 
@@ -74,6 +76,8 @@ impl TaskContext {
             heap: 0,
             len: 0,
             owned: 0,
+            snap: [0; 2048],
+            use_snap: false,
             handles: [HandleEntry::empty(); MAX_HANDLES],
         }
     }
@@ -85,6 +89,7 @@ impl TaskContext {
         self.heap = heap;
         self.len = len;
         self.owned = 0;
+        self.use_snap = false;
         for h in &mut self.handles {
             h.kind = HandleKind::Empty;
             h.rights = 0;
@@ -398,6 +403,22 @@ pub unsafe fn begin(slot: usize, pt: usize, io: usize, heap: usize, len: usize) 
     Ok(())
 }
 
+pub unsafe fn begin_writer(
+    slot: usize,
+    pt: usize,
+    io: usize,
+    heap: usize,
+    doc: &[u8],
+) -> Result<(), isize> {
+    acquire_slot(slot)?;
+    let c = &mut (&mut *(&raw mut TASKS))[slot];
+    let n = doc.len().min(2048);
+    c.reset(pt, io, heap, n);
+    c.snap[..n].copy_from_slice(&doc[..n]);
+    c.use_snap = true;
+    Ok(())
+}
+
 pub unsafe fn finish(slot: usize) {
     let c = &mut (&mut *(&raw mut TASKS))[slot];
     if c.active {
@@ -442,11 +463,12 @@ unsafe extern "C" fn dispatch_service(op: usize, a: usize, b: usize, d: usize) -
             }
             let n = c.len.saturating_sub(b).min(d);
             if n != 0 {
-                core::ptr::copy_nonoverlapping(
-                    (c.io + 4 + b) as *const u8,
-                    (c.io + 4096) as *mut u8,
-                    n,
-                )
+                let src = if c.use_snap {
+                    c.snap[b..].as_ptr()
+                } else {
+                    (c.io + 4 + b) as *const u8
+                };
+                core::ptr::copy_nonoverlapping(src, (c.io + 4096) as *mut u8, n);
             }
             n as isize
         }

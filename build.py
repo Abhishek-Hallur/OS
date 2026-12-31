@@ -32,7 +32,7 @@ with (out/'font').open('wb') as f:
             ImageDraw.Draw(im).text((1,size+1),c,font=font,anchor='ls',fill=255)
             f.write(bytes([round(font.getlength(c))])+im.tobytes())
 # Compile standalone PE32+ processes. They have no EFI calls, imports or runtime.
-for name in ['calc','words']+(['probe'] if 'isolation' in sys.argv else []):
+for name in ['calc','words','writer']+(['probe'] if 'isolation' in sys.argv else []):
     sp.run([rust/'bin/rustc.exe','--edition=2021','--target',target,'--sysroot',sysroot,
         '-C','linker='+str(rust/'lib/rustlib'/host/'bin/rust-lld.exe'),
         '-C','opt-level=s','-C','panic=abort','-C','lto=fat','-C','codegen-units=1',

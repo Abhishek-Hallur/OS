@@ -9,6 +9,7 @@ const BASE: usize = 1 << 32;
 const NX: u64 = 1 << 63;
 const CALC: &[u8] = include_bytes!("../out/calc.exe");
 const WORDS: &[u8] = include_bytes!("../out/words.exe");
+const WRITER: &[u8] = include_bytes!("../out/writer.exe");
 #[derive(Clone, Copy)]
 struct Process {
     root: usize,
@@ -16,7 +17,7 @@ struct Process {
     entry: usize,
     io: usize,
 }
-static mut APPS: [Option<Process>; 2] = [None; 2];
+static mut APPS: [Option<Process>; 3] = [None; 3];
 pub const MAX_CPUS: usize = 2;
 
 #[repr(C, align(32))]
@@ -117,8 +118,8 @@ unsafe fn load(pool: &mut Pool, image: &[u8]) -> Option<Process> {
         return None;
     }
     let io = pool.alloc(10)?;
-    // Only the legacy calculator consumes directly mapped argument bytes.
-    if image == CALC {
+    // Only calc and writer consume directly mapped read-only argument bytes.
+    if image == CALC || image == WRITER {
         map(pt, 256, io as u64 | 5 | NX);
     }
     map(pt, 257, (io + 4096) as u64 | 7 | NX);
@@ -134,12 +135,17 @@ unsafe fn load(pool: &mut Pool, image: &[u8]) -> Option<Process> {
 }
 pub const BINARIES: [&[u8]; 2] = [CALC, WORDS];
 pub const NAMES: [&str; 2] = ["calc", "wc"];
-static mut ARENA: [usize; 2] = [0; 2];
+static mut ARENA: [usize; 3] = [0; 3];
 pub unsafe fn init(pool: &mut Pool) {
     for i in 0..2 {
         ARENA[i] = pool.alloc(36).unwrap();
         assert!(set(i, true))
     }
+    // Load built-in Writer editor into isolated ring-3 slot 2.
+    ARENA[2] = pool.alloc(36).unwrap();
+    let mut pages = Pool::reserved(ARENA[2], 36);
+    APPS[2] = load(&mut pages, WRITER);
+    assert!(APPS[2].is_some());
     log("PE_LOADED\n");
 }
 // Calls are serialized in the desktop thread. No process can be active here.
@@ -176,19 +182,79 @@ struct AppHealth {
     crashes: u32,
     last_fault: u8,
 }
-static mut HEALTH: [AppHealth; 2] = [AppHealth {
+static mut HEALTH: [AppHealth; 3] = [AppHealth {
     runs: 0,
     crashes: 0,
     last_fault: 0,
-}; 2];
+}; 3];
 
 pub fn health(id: usize) -> (u32, u32, u8) {
-    if id >= 2 {
+    if id >= 3 {
         return (0, 0, 0);
     }
     unsafe {
         let h = HEALTH[id];
         (h.runs, h.crashes, h.last_fault)
+    }
+}
+
+/// Execute an isolated ring-3 Writer edit operation.
+/// On success returns `Ok((new_cursor, new_text))`.
+/// On fault returns `Err(fault_code)` without mutating caller data.
+pub fn run_writer(doc: &str, cursor: usize, op: u8, ch: u8) -> Result<(usize, Text<2048>), u8> {
+    let Some(p) = (unsafe { APPS[2] }) else {
+        return Err(1);
+    };
+    if doc.len() > 2048 {
+        return Err(1);
+    }
+    unsafe {
+        let buf = core::slice::from_raw_parts_mut(p.io as *mut u8, 40960);
+        buf.fill(0);
+        // Argument page (0x100100000): 4-byte arg length + [op, cursor_lo, cursor_hi, ch]
+        buf[0..4].copy_from_slice(&4u32.to_le_bytes());
+        buf[4] = op;
+        let cur_b = (cursor.min(2048) as u16).to_le_bytes();
+        buf[5] = cur_b[0];
+        buf[6] = cur_b[1];
+        buf[7] = ch;
+        // Snapshot input read via descriptor 3 starts at buf[4..4+doc.len()].
+        // Wait: services::dispatch_service op 4 copies from c.io + 4 + offset!
+        // Put doc bytes right after 4-byte header only for descriptor 3:
+        // Use a dedicated scratch page at buf[8192..] for arg? Simpler:
+        // writer reads op/cursor/ch from p.io[0..8], and services::begin receives doc in a separate buffer.
+        // Here we pass doc via a clean kernel slice in services::begin_snapshot.
+        if crate::services::begin_writer(2, p.root + 3 * 4096, p.io, p.heap, doc.as_bytes()).is_err() {
+            return Err(1);
+        }
+        HEALTH[2].runs = HEALTH[2].runs.saturating_add(1);
+        let n = enter_user(p.root, p.entry, BASE + 0x200000 - 40, 2);
+        crate::services::finish(2);
+        let code = n as isize;
+        if code >= 4 && n <= 2052 {
+            let new_cur = u16::from_le_bytes([buf[4096], buf[4097]]) as usize;
+            let new_len = u16::from_le_bytes([buf[4098], buf[4099]]) as usize;
+            if new_len <= 2048 && new_len + 4 == n {
+                if let Ok(s) = core::str::from_utf8(&buf[4100..4100 + new_len]) {
+                    let mut out = Text::empty();
+                    out.set(s);
+                    HEALTH[2].last_fault = 0;
+                    return Ok((new_cur.min(out.len), out));
+                }
+            }
+        }
+        buf.fill(0);
+        let fault = match code {
+            -2 => 2,
+            -3 => 3,
+            -4 => 4,
+            -5 => 5,
+            _ => 1,
+        };
+        HEALTH[2].crashes = HEALTH[2].crashes.saturating_add(1);
+        HEALTH[2].last_fault = fault;
+        log("WRITER_STOP\n");
+        Err(fault)
     }
 }
 
@@ -447,4 +513,17 @@ pub unsafe fn probe() {
     assert!(health(0).1 == before + 3);
     APPS[0].as_mut().unwrap().entry = saved;
     log("FAULTS_CONTAINED\n");
+    // Exercise isolated ring-3 Writer edit, deliberate crash (#PF), intact state, and recovery.
+    let saved_doc = "hello";
+    let (c1, t1) = run_writer(saved_doc, 5, 0, b'!').expect("writer insert");
+    assert!(c1 == 6 && t1.str() == "hello!");
+    let before_w = health(2).1;
+    let crashed = run_writer(t1.str(), 6, 0xff, 0);
+    assert!(matches!(crashed, Err(4)));
+    assert!(health(2).1 == before_w + 1 && health(2).2 == 4);
+    // Original saved buffer is untouched and a follow-up edit succeeds cleanly.
+    assert!(t1.str() == "hello!");
+    let (c2, t2) = run_writer(t1.str(), 6, 0, b'?').expect("writer recover");
+    assert!(c2 == 7 && t2.str() == "hello!?");
+    log("WRITER_CRASH_SAFE\n");
 }

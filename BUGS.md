@@ -2,7 +2,7 @@
 
 | ID | Severity | Reproduction or risk | Acceptance test |
 |---|---|---|---|
-| K01 | Blocker | Window manager and most programs share supervisor privileges. An unexpected kernel fault halts the guest. | Independently crash and restart each GUI process with protected IPC. |
+| K01 | Blocker (PARTIAL) | `calc`, `wc`, and `writer`'s edit engine (`apps/writer.rs`) run in isolated ring-3 processes (`WRITER_CRASH_SAFE`). The remaining 9 desktop GUI views and compositor still share supervisor privileges; an unexpected kernel fault halts the guest. | Move remaining GUI apps to ring-3 processes over bounded IPC and independently crash/restart each without losing other apps. |
 | K02 | Medium | Bounded kernel thread scheduler (`src/sched.rs`, 8 slots, round-robin quantum=2 ticks, affinity, deadlock/timeout/OOM tests) and AP1 execution (`AP1_THREAD_OK`) are verified. Remaining: general multi-CPU load balancing, ring-3 user thread preemption on CPU 1, and scheduling latency measurements under contention. | Verify contention fairness, wakeup latency and simultaneous ring-3 scheduling across both CPUs. |
 | K03 | Low | Per-CPU GDT/TSS/IST1/RSP0, per-CPU `CPU_FRAMES`, per-CPU `CPU_TASK` slots, spinlock-protected IPC channels and cross-CPU `PING`/`PONG` (`CROSS_IPC_OK`) are verified. Remaining: concurrent ring-3 user entry scheduled from CPU 1. | Schedule and fault-isolate two independent ring-3 processes running simultaneously on CPU 0 and CPU 1. |
 | F01 | Blocker | Fixed snapshots lack authenticated ownership, general directories and a migration protocol. | Validate torn writes and upgrades against a copy of each supported format. |

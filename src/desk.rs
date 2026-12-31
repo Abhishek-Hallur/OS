@@ -624,15 +624,33 @@ impl Desk {
                     match c {
                         140 => *p = p.saturating_sub(1),
                         141 => *p = (*p + 1).min(f.data.len),
-                        8 if *p > 0 => {
-                            *p -= 1;
-                            f.data.remove(*p)
-                        }
-                        144 => f.data.remove(*p),
-                        13 | 32..=126 if f.data.len < 2048 => {
-                            f.data.insert(*p, if c == 13 { 10 } else { c });
-                            *p += 1;
-                            log("EDIT\n")
+                        8 | 144 | 13 | 32..=126 => {
+                            let (op, ch) = match c {
+                                8 if *p > 0 => (1, 0),
+                                144 => (2, 0),
+                                13 => (0, 10),
+                                32..=126 => (0, c),
+                                _ => return,
+                            };
+                            match crate::process::run_writer(f.data.str(), *p, op, ch) {
+                                Ok((nc, updated)) => {
+                                    *p = nc;
+                                    f.data = updated;
+                                    if op == 0 {
+                                        log("EDIT\n");
+                                    }
+                                }
+                                Err(code) => {
+                                    self.notice.set(
+                                        fmt(format_args!(
+                                            "Writer stopped ({}). Document unchanged.",
+                                            crate::process::fault_label(code)
+                                        ))
+                                        .str(),
+                                    );
+                                    self.raise(7);
+                                }
+                            }
                         }
                         _ => {}
                     }
