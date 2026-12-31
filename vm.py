@@ -80,6 +80,18 @@ try:
             time.sleep(.4)
             send('screendump out/'+phase+'.ppm')
             time.sleep(.25)
+    if 'volume' in sys.argv:
+        sequences={
+            'configure':'c p f4 2 f6 1',
+            'locked':'ret x f3 c a l c spc 1 ret',
+            'reinstall':'p f6 1 f3 c a l c spc 2 ret',
+        }
+        for phase,seq in sequences.items():
+            if phase in sys.argv:
+                for key in seq.split():
+                    send('sendkey '+key+' 35')
+                    time.sleep(.2)
+                time.sleep(.35)
     if 'test' in sys.argv:
         import checks
         checks.regression(send,wait)

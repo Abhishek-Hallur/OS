@@ -1,44 +1,51 @@
-# Luma 0.1 | x86-64 VM edition
+# Luma 0.2 | x86-64 operating system
 
-Luma boots directly as a freestanding Rust kernel from an EFI optical image. It owns its page tables, timer, input and framebuffer after exiting firmware. The desktop and apps run as native kernel code. This is an experimental, single-user system. **Keep it in a disposable VM. All edits disappear at shutdown.**
+Luma is an original freestanding kernel and native desktop. The release image boots through UEFI, exits boot services and runs without an underlying operating system. Rust and x86 assembly implement the kernel, drivers and applications. Python runs on the build host only.
 
-![Desktop captured by QEMU](reports/desktop.png)
+**VM-only development build.** Luma has working protected processes, but the desktop and most applications still execute with kernel privileges. There is no account security, external connectivity or production readiness guarantee. Keep sensitive data out of this VM.
 
-## Try the build
+![Unmodified QEMU desktop capture](reports/desktop.png)
 
-From PowerShell in the project directory, run `python -B vm.py run`. Close the QEMU window to end the session. Ctrl+Alt+G releases captured input on the default SDL setup. The runner has a ten-minute interactive limit. It uses the ISO in `out/Luma.iso`, an in-memory firmware environment, one emulated CPU, 192 MiB guest RAM, below-normal host priority, no NIC and no hard drive. Do not attach host storage. The interactive SDL path needs a graphical QEMU build. Automated tests use headless display capture.
+## Start
 
-## Build and verify
+Use PowerShell in the project directory. With the supplied ISO and installed QEMU, run
 
-Tested with Windows, Python 3.14, NumPy 2.4.6, Pillow 13, Rust 1.100.0 (Windows GNU host with rust-lld) and QEMU 11.1.0 including EDK II. The scripts use installed tools. Set LUMA_RUST to the toolchain directory containing bin and lib, or LUMA_QEMU to the QEMU installation folder to override defaults. No Cargo dependencies. Run each command separately, with one VM at a time.
+```powershell
+python -B vm.py run
+```
+
+The launcher uses one vCPU, software emulation, below-normal priority and 192 MiB guest RAM. It creates or reuses **out/session.lfs**, a 1 MiB marked raw file inside this project. It does not attach a NIC, host drive or shared folder. Close the QEMU window to stop. Interactive sessions have a ten-minute limit. Do not run two launchers concurrently. The optional `smp` flag uses two guest CPUs on one TCG thread. Add `volatile` to omit the writable file. Use `small` for 96 MiB.
+
+**Check the status in Files.** Local disk means document edits and preferences are saved to the VM file. RAM only means changes will disappear. Save disabled signals an I/O or validation error. Both snapshot slots are on the same virtual disk. They are not backups. Booting the ISO without the marked device always uses RAM.
+
+## Controls
+
+The dock shows keyboard shortcuts on hover. F11 switches between two desks, F12 finds apps and documents, Tab cycles windows and Escape closes. Drag title bars. Window controls close, snap left and snap right. Ctrl+L, Ctrl+R and Ctrl+U snap left, snap right and center. Apps have one window each. Reopening one moves it to the active desk. The menu bar timer shows guest uptime.
+
+| Key | Component | Supported operations |
+|---|---|---|
+| F1 | Files | Up/down selects. Enter opens. N creates. R changes a name or slash-separated path. D copies. C toggles disk compression. P toggles read-only. Delete moves to Trash. T switches views. In Trash, Enter restores and Delete removes. |
+| F2 | Writer | Immediate ASCII edits, left/right, Backspace and Delete. Eight document slots total, including help and trash. Maximum 24 name bytes and 2048 data bytes. |
+| F3 | Terminal | help, ls, cat, edit, touch, echo, clear, ps, uptime, mem. Try `calc (12+4)*3` and `wc Welcome.txt` for separately compiled userspace commands. |
+| F4 | Settings | Click or use 1 through 3 for appearance. |
+| F5 | Tasks | Focus, launch and close windows. This list does not represent scheduler threads. |
+| F6 | Software | 1 or 2 removes or installs calc and wc from local release packages. Space switches to built-in desktop component controls. |
+| F7 | Alerts | Read or dismiss the latest notice. |
+| F8 | Monitor | View CPU count, memory at handoff, canvas size, timer ticks, compositions and open window count. |
+| F9 | Player | Open a P1 portable bitmap in Writer, then press F9. Join multiple same-size P1 images in one file for animation. Space toggles playback. Arrows step frames. No audio. |
+| F10 | Network | Space toggles loopback submissions. Enter submits an IPv4 ICMP echo. No physical or virtual external adapter is exposed. |
+
+## Rebuild and verify
+
+Test host uses Python 3.14 with NumPy 2.4.6 and Pillow 13, Rust 1.100.0 Windows GNU with rust-lld and QEMU 11.1.0 with EDK II. LUMA_RUST can name a toolchain directory containing bin and lib. LUMA_QEMU can name the QEMU folder. A cold build downloads the matching UEFI Rust component using curl.exe and verifies its manifest checksum before local extraction under out. No global tool installation or Cargo dependencies.
 
 ```powershell
 python -B build.py
 python -B verify.py
 python -B vm.py small test
-python -B vm.py q35 test
-python -B bench.py
+python -B storage_test.py
 ```
 
-The optional negative test uses `python -B build.py fault` followed by `python -B vm.py fault`. This separate Fault.iso deliberately reads an unmapped page, logs a page fault and halts. The normal ISO does not execute the probe.
+`python -B validate.py` builds and runs the complete serial suite and writes reports. Tests use headless QEMU. The negative images Fault.iso and Isolation.iso are only for tests. Never execute the app PE files on the host. The Rust sources use Luma's own ABI. The optional format.ps1 obtains a checked formatter locally. The Manrope font and its OFL are bundled in assets. art.py generates the landscape and glyphs.
 
-The builder fetches the matching Rust UEFI libraries from the official distribution on a cold build, checks the local toolchain manifest SHA-256, and extracts under out. It uses curl.exe and Python. Optional format.ps1 fetches and checks a version-specific formatter in out. The ISO builder writes regular files only. The Manrope font and its OFL are in assets. The wallpaper, glyphs and silent clip are generated by art.py. No OS installer is included.
-
-## Controls
-
-The dock follows the F1 through F10 order. Hover for labels. F11 changes desks. F12 searches by substring across apps and files. Enter opens the first match. Each app has one window, so reopening it on another desk moves it. Drag title bars. The three window controls close, snap left and snap right. Ctrl+L, Ctrl+R and Ctrl+U snap left, snap right and center. Tab cycles windows. Escape dismisses a naming prompt or closes a window. The timer in the menu bar shows elapsed guest minutes and seconds.
-
-| Shortcut | Native component | Actions |
-|---|---|---|
-| F1 | Files | Up/down selects, Enter opens, N creates, R renames, D duplicates, Delete trashes. T toggles Trash. Enter restores, Delete in Trash erases. |
-| F2 | Writer | Type ASCII, use left/right, Backspace or Delete. Edits update the RAM volume immediately. |
-| F3 | Terminal | Try help, ls, cat Welcome.txt, touch test, edit test, echo, ps, uptime, mem and clear. Names are case sensitive. |
-| F4 | Settings | Keys 1 through 3 or click for three palettes. |
-| F5 | Tasks | Click a window entry to focus or launch it. End closes that app. |
-| F6 | Software | Toggle optional built-ins for this session. Software and Alerts stay enabled. |
-| F7 | Alerts | Read or clear the latest session notice. |
-| F8 | Monitor | Inspect handoff memory, canvas size, ticks, compositions and window count. |
-| F9 | Player | Space or click plays and pauses Orbit. Arrows seek one second. |
-| F10 | Network | Space toggles loopback requests. Enter sends an ICMP echo. |
-
-See [architecture](ARCHITECTURE.md), [test results and compatibility](reports/RESULTS.md) and [roadmap](PROGRESS.md).
+[Architecture and compatibility](ARCHITECTURE.md) · [Feature matrix and roadmap](PROGRESS.md) · [Validation report](reports/RESULTS.md)
