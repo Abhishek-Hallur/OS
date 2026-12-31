@@ -54,12 +54,18 @@ try:
         wait('FAULTS_CONTAINED')
         wait('USER_OK')
         wait('CODEC_OK')
+        wait('ROUNDTRIPS_512')
         wait('SYSCALL_OK')
         wait('VOLUME_UNIT_OK')
         assert log.read_text().count('APP_STOP')==3
     if 'run' in sys.argv:
         try:p.wait(600)
         except sp.TimeoutExpired:pass
+        sys.exit()
+    if 'idle' in sys.argv:
+        import vm_metrics
+        vm_metrics.sample(p)
+        if any(x in log.read_text() for x in ('PANIC','PAGE_FAULT','!')):raise RuntimeError(log.read_text())
         sys.exit()
     if 'bench' in sys.argv:
         before=time.perf_counter()

@@ -1,4 +1,6 @@
-# Luma 0.2 | x86-64 operating system
+# Luma 0.3 | x86-64 operating system
+
+[Resume development](CONTEXT.md) · [Readiness audit](AUDIT.md) · [Open issues](BUGS.md) · [Browser prerequisites](BROWSER.md) · [Native SDK](SDK.md)
 
 Luma is an original freestanding kernel and native desktop. The release image boots through UEFI, exits boot services and runs without an underlying operating system. Rust and x86 assembly implement the kernel, drivers and applications. Python runs on the build host only.
 
@@ -8,7 +10,7 @@ Luma is an original freestanding kernel and native desktop. The release image bo
 
 ## Start
 
-Use PowerShell in the project directory. With the supplied ISO and installed QEMU, run
+Use PowerShell in the project directory. Extract the [unsigned ISO archive](releases/Luma-0.3-iso.zip) into `out` or build from source below. Compare `Get-FileHash out/Luma-0.3.iso` to the [validated digest](reports/validated.sha256). With Python and QEMU available, run
 
 ```powershell
 python -B vm.py run
@@ -20,17 +22,17 @@ The launcher uses one vCPU, software emulation, below-normal priority and 192 Mi
 
 ## Controls
 
-The dock shows keyboard shortcuts on hover. F11 switches between two desks, F12 finds apps and documents, Tab cycles windows and Escape closes. Drag title bars. Window controls close, snap left and snap right. Ctrl+L, Ctrl+R and Ctrl+U snap left, snap right and center. Apps have one window each. Reopening one moves it to the active desk. The menu bar timer shows guest uptime.
+Ctrl+G opens the system menu, Ctrl+K opens quick controls and Ctrl+O shows both desktops. The dock shows keyboard shortcuts on hover. F11 switches between two desks, F12 finds apps and documents, Tab cycles windows and Escape closes. Drag title bars. Window controls close, snap left and snap right. Ctrl+L, Ctrl+R and Ctrl+U snap left, snap right and center. Apps have one window each. Reopening one moves it to the active desk. The menu bar timer shows guest uptime.
 
 | Key | Component | Supported operations |
 |---|---|---|
 | F1 | Files | Up/down selects. Enter opens. N creates. R changes a name or slash-separated path. D copies. C toggles disk compression. P toggles read-only. Delete moves to Trash. T switches views. In Trash, Enter restores and Delete removes. |
 | F2 | Writer | Immediate ASCII edits, left/right, Backspace and Delete. Eight document slots total, including help and trash. Maximum 24 name bytes and 2048 data bytes. |
 | F3 | Terminal | help, ls, cat, edit, touch, echo, clear, ps, uptime, mem. Try `calc (12+4)*3` and `wc Welcome.txt` for separately compiled userspace commands. |
-| F4 | Settings | Click or use 1 through 3 for appearance. |
+| F4 | Settings | Click or use 1 through 3 for appearance. Use 4 and 5 for reduced motion and pointer size. |
 | F5 | Tasks | Focus, launch and close windows. This list does not represent scheduler threads. |
 | F6 | Software | 1 or 2 removes or installs calc and wc from local release packages. Space switches to built-in desktop component controls. |
-| F7 | Alerts | Read or dismiss the latest notice. |
+| F7 | Alerts | Review recent notices. Space clears the history. |
 | F8 | Monitor | View CPU count, memory at handoff, canvas size, timer ticks, compositions and open window count. |
 | F9 | Player | Open a P1 portable bitmap in Writer, then press F9. Join multiple same-size P1 images in one file for animation. Space toggles playback. Arrows step frames. No audio. |
 | F10 | Network | Space toggles loopback submissions. Enter submits an IPv4 ICMP echo. No physical or virtual external adapter is exposed. |

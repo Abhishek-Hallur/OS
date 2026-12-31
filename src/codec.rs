@@ -72,5 +72,19 @@ pub fn tests() {
     for invalid in [&[255u8][..], &[128, 0], &[129, 4]] {
         assert!(expand(invalid, &mut decoded).is_none())
     }
+    // Property checks over varying entropy and repeated patterns.
+    let mut seed = 12345u32;
+    for k in 0..512 {
+        let n = k * 4 + 3;
+        for b in &mut raw[..n] {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = 32 + ((seed >> 24) as u8) % (1 + k as u8 % 94);
+        }
+        let m = pack(&raw[..n], &mut encoded);
+        assert!(
+            m <= n && expand(&encoded[..m], &mut decoded) == Some(n) && raw[..n] == decoded[..n]
+        );
+    }
+    crate::hal::log("ROUNDTRIPS_512\n");
     crate::hal::log("CODEC_OK\n")
 }

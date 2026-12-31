@@ -1,0 +1,8 @@
+profile,firmware,vCPUs,MiB,status,evidence,limits
+QEMU PC,EDK II,1,96,Tested and working,desktop-96.log,Headless TCG desktop
+QEMU PC,EDK II,1,192,Tested and working,remount.log,Disposable marked virtio volume
+QEMU Q35,EDK II,1,192,Tested and working,q35.log,Headless TCG desktop
+QEMU PC,EDK II,2,192,Tested and working,smp.log,Single emulation thread and dedicated worker only
+VirtualBox,UEFI,,,Implemented but untested,,Generic UEFI image only - compatibility unknown
+VMware,UEFI,,,Implemented but untested,,Generic UEFI image only - compatibility unknown
+Physical x86-64,UEFI,,,Requires physical hardware validation,,Excluded from authorized testing

@@ -2,7 +2,11 @@
 
 **Release gate remains closed.** The current target is bounded x86-64 virtual machines. The public ABI, storage format and UI are not stable. No automatic installation, machine boot or public service is part of this workflow.
 
-## Feature completion matrix
+## 0.3 checkpoint
+
+Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes the older matrix below. Returning calls and the memory probe landed in c8352c2. Desktop panels and file previews landed in db1bbf1. The [serial suite](reports/RESULTS.md) passed. Next, move saved caller state into task-owned contexts before introducing generation-checked handles and bounded IPC.
+
+## Earlier feature completion matrix
 
 | Area | State | Evidence and outstanding work |
 |---|---|---|

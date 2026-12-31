@@ -1,6 +1,8 @@
-# Luma 0.2 validation
+# Luma 0.3 validation
 
-**Release SHA-256** `bc2825d336ddfbdf658bfd1f916bdf0b8f9e3a690277a440d531739e9dff9108`. ISO 8,437,760 bytes. EFI image 1,001,472 bytes. Neither size measures runtime memory. The Windows build environment used Rust 1.100.0 and QEMU 11.1.0. All boots used EDK II with TCG software emulation, one emulation thread, below-normal process priority and no external NIC. Storage tests used dedicated regular files in out. No production or hardware readiness claim.
+**Release SHA-256** `e585fd349bbc0dd2d8dfcf08be40f6593c3e5a62d8e5a6005daecf843a539b42`. ISO 8,437,760 bytes. EFI image 1,149,952 bytes. Neither size measures runtime memory. The Windows build environment used Rust 1.100.0 and QEMU 11.1.0. All boots used EDK II with TCG software emulation, one emulation thread, below-normal process priority and no external NIC. Storage tests used dedicated regular files in out. No production or hardware readiness claim.
+
+The complete serial validation command returned zero. See the [configuration matrix](hardware.csv), [panel test](panels.log), [quick controls](controls.png) and [overview](overview.png). The isolation image completed 32 probe exits and reported SYSCALL_OK, FAULTS_CONTAINED and USER_OK.
 
 ## Evidence
 
@@ -25,12 +27,16 @@ The desktop suite drives the i8042 input path, creates text and verifies masks f
 
 | Guest RAM | Launch to entry | Launch to desktop | Kernel entry to desktop | F3 to presentation |
 |---|---:|---:|---:|---:|
-| 96 MiB | 4,891 ms | 5,077 ms | 186 ms | 48 ms |
-| 192 MiB | 4,999 ms | 5,204 ms | 199 ms | 48 ms |
+| 96 MiB | 4,317 ms | 4,521 ms | 204 ms | 49 ms |
+| 192 MiB | 5,217 ms | 5,447 ms | 230 ms | 62 ms |
 
-The host polls an E9 trace at a requested 4 ms interval. Launch timing starts before QEMU process creation. Entry occurs before firmware exit. Desktop timing ends after the first canvas copy. The F3 metric includes monitor command delivery and ends on presentation, before animation completion. Individual F3 times ranged from 45 to 90 ms. Host scheduling and emulation introduce variability. These numbers do not measure physical display latency. 96 MiB is a verified guest allocation, not a resident memory measurement or minimum. CPU energy, GPU throughput, long-run storage latency, load balancing and scheduler tails are unmeasured.
+The host polls an E9 trace at a requested 4 ms interval. Launch timing starts before QEMU process creation. Entry occurs before firmware exit. Desktop timing ends after the first canvas copy. The F3 metric includes monitor command delivery and ends on presentation, before animation completion. Individual F3 times ranged from 43 to 66 ms. Host scheduling and emulation introduce variability. These numbers do not measure physical display latency. 96 MiB is a verified guest allocation, not a resident memory measurement or minimum. CPU energy, GPU throughput, long-run storage latency, load balancing and scheduler tails are unmeasured.
+
+Launch to desktop ranged from 4.325 to 5.675 s at 96 MiB and 4.790 to 9.125 s at 192 MiB. These are fresh VM processes. Host caches were not reset.
+
+[Idle sampling](idle.json) measured 3.432% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
 
 ## Unsupported and untested
 
-No equivalent Windows and Linux VM workloads or guest images were supplied in this workspace. A valid comparison would need the same VM backend, CPU topology, RAM, firmware, display path, storage settings, startup policy, workload and equivalent readiness markers. No conclusion about competitive performance follows from these runs. No boot on physical hardware was attempted. VirtualBox, VMware and the interactive SDL launcher are unverified. The [feature matrix](../PROGRESS.md) details unsupported devices, security boundaries and remaining work. Prior release logs in this folder do not certify this build.
+No equivalent Windows and Linux VM workloads or guest images were supplied in this workspace. A valid comparison would need the same VM backend, CPU topology, RAM, firmware, display path, storage settings, startup policy, workload and equivalent readiness markers. No conclusion about competitive performance follows from these runs. No boot on physical hardware was attempted. VirtualBox, VMware and the interactive SDL launcher are unverified. The [feature matrix](../AUDIT.md) details unsupported devices, security boundaries and remaining work. Prior release logs in this folder do not certify this build.
 

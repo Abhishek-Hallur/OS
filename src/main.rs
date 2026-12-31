@@ -58,6 +58,19 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         assert!(process::run(0, "(12+4)*3").str() == "48");
         assert!(process::run(0, "8/0").str().starts_with("Invalid"));
         assert!(process::run(1, "one two three").str() == "3");
+        let mut line = [b'x'; 1024];
+        line[129] = 32;
+        line[511] = 32;
+        assert!(process::run(1, core::str::from_utf8(&line).unwrap()).str() == "3");
+        assert!(media::Bitmaps::parse("P1 200 2 10").is_none());
+        assert!(media::Bitmaps::parse("P1 2 2 01").is_none());
+        assert!(media::Bitmaps::parse("P1 2 2 0101 P1 1 1 1").is_none());
+        assert!(
+            media::Bitmaps::parse("P1 2 2 0101 P1 2 2 1010")
+                .unwrap()
+                .frames()
+                == 2
+        );
         log("USER_OK\n");
     }
     net::test();

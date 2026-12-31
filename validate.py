@@ -19,6 +19,8 @@ print(run('build.py'),run('verify.py'))
 for flavor in ('fault','isolation'):
     run('build.py '+flavor)
     check(flavor,flavor)
+check('panels','panels')
+check('idle','idle')
 for name,flags in [('desktop-96','small test'),('q35','q35 test'),('smp','smp test')]:
     check(name,flags)
 for name in ['desktop','shell','calc','words','movie','network']:
