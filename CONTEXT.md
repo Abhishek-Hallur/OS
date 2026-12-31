@@ -4,6 +4,10 @@ The project is unfinished. The user wants a practical, reliable, lightweight des
 
 ## Checkpoint policy
 
+Update this file after every completed task and at project completion, before reporting success, regardless of remaining credits. Record deliverables, verification and remaining limitations. Mark the project complete only when no required tasks remain.
+
+Completed the handoff policy update in the user-level Codex instructions and this file. This documentation change does not change the OS release status.
+
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
 At this checkpoint the last verified release is `f95edb9`. Local work on IPC, service handles, the probe and VM checks was in progress. Inspect `git status -sb`, `git log -5 --oneline`, `src/ipc.rs` and the latest test results before resuming. Avoid starting a duplicate VM suite. The 0.3 results below cover the release only.
