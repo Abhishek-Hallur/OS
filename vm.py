@@ -29,6 +29,7 @@ if 'fault' in sys.argv:args[args.index('out/Luma.iso')]='out/Fault.iso'
 if 'isolation' in sys.argv:args[args.index('out/Luma.iso')]='out/Isolation.iso'
 if 'q35' in sys.argv:args.extend(['-machine','q35'])
 if 'debug' in sys.argv: args.extend(['-d','int','-D','out/irq.log'])
+if 'smp' in sys.argv:args[args.index('-smp')+1]='2'
 if 'small' in sys.argv:args[args.index('192')]='96'
 if 'run' in sys.argv:args[args.index('-display')+1]='sdl'
 start=time.perf_counter()
@@ -48,6 +49,7 @@ try:
     entry,frame,timer=wait('ENTRY'),wait('FRAME'),wait('TIMER')
     print('entry',entry,'frame',frame,'timer',timer)
     wait('ECHO')
+    if 'smp' in sys.argv:wait('AP1_WORK')
     if 'isolation' in sys.argv:
         wait('FAULTS_CONTAINED')
         wait('USER_OK')
@@ -81,6 +83,7 @@ try:
     if 'test' in sys.argv:
         import checks
         checks.regression(send,wait)
+        if 'smp' in sys.argv:assert log.read_text().count('AP1_WORK')==4
 finally:
     if p.poll() is None:
         try:
@@ -90,6 +93,7 @@ finally:
             p.kill()
             p.wait()
     print(log.read_text())
+
 
 
 

@@ -18,7 +18,7 @@ unsafe fn page(t: &mut [u64], pool: &mut Pool, addr: usize, flags: u64) {
     let pt = (*entry & !4095) as *mut u64;
     pt.add((addr >> 12) & 511).write(addr as u64 | flags)
 }
-pub unsafe fn protect(t: &mut [u64], pool: &mut Pool, guard: usize) {
+pub unsafe fn protect(t: &mut [u64], pool: &mut Pool, guard: usize, trampoline: usize) {
     assert!(__cpuid(0x80000001).edx & (1 << 20) != 0);
     let mut lo: u32;
     let hi: u32;
@@ -32,6 +32,9 @@ pub unsafe fn protect(t: &mut [u64], pool: &mut Pool, guard: usize) {
         *e |= NX
     }
     page(t, pool, 0, 0);
+    if trampoline != 0 {
+        page(t, pool, trampoline, 1)
+    }
     page(t, pool, guard, 0);
     page(t, pool, guard + 17 * 4096, 0);
     let image: usize;

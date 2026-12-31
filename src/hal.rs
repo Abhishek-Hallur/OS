@@ -37,6 +37,7 @@ pub struct Screen {
     pub stride: usize,
     pub rgb: bool,
     pub ram: usize,
+    pub trampoline: usize,
     pub pool: Pool,
 }
 static mut MAP: [u64; 16384] = [0; 16384];
@@ -81,6 +82,7 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         stride: info(8),
         rgb: info(3) == 0,
         ram: 0,
+        trampoline: 0,
         pool: Pool { base: 0, pages: 0 },
     };
     let (mut key, mut step, mut ver) = (0, 0, 0);
@@ -95,6 +97,10 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
                     let pages = *map.add(i + 3) as usize;
                     let base = *map.add(i + 1) as usize;
                     s.ram += pages;
+                    let end = (base + pages * 4096).min(0xa0000);
+                    if base < end && end >= 0x9000 && crate::smp::supported() {
+                        s.trampoline = end - 4096
+                    }
                     if base >= 0x100000 && base + pages * 4096 <= 1 << 32 && pages > s.pool.pages {
                         s.pool = Pool { base, pages }
                     }
@@ -128,7 +134,7 @@ extern "C" {
     fn yield_worker();
     fn fault();
 }
-pub unsafe fn init(pool: &mut Pool, guard: usize) {
+pub unsafe fn init(pool: &mut Pool, guard: usize, trampoline: usize) {
     let t = &mut *(&raw mut TABLES);
     let base = t.0.as_ptr() as u64;
     t.0[0] = base + 4096 + 3;
@@ -138,7 +144,10 @@ pub unsafe fn init(pool: &mut Pool, guard: usize) {
     for i in 0..2048 {
         t.0[1024 + i] = ((i as u64) << 21) | 0x83
     }
-    crate::vm::protect(&mut t.0, pool, guard);
+    if trampoline != 0 {
+        crate::smp::prepare(trampoline, base as usize, pool)
+    }
+    crate::vm::protect(&mut t.0, pool, guard, trampoline);
     asm!("mov cr3, {}",in(reg)base);
     crate::segments::install(pool.alloc(4).unwrap(), pool.alloc(8).unwrap() + 32768);
     let cs: u16;

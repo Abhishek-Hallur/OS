@@ -439,7 +439,7 @@ impl Desk {
                     if c == 32 {
                         self.vol.online = !self.vol.online
                     } else if c == 13 && self.vol.online {
-                        crate::net::REQUEST.fetch_add(1, core::sync::atomic::Ordering::Release);
+                        crate::net::submit();
                     }
                 }
                 10 => {
@@ -957,6 +957,10 @@ impl Desk {
                             self.ram * 4
                         )),
                         fmt(format_args!("Framebuffer canvas     {} KiB", 3072)),
+                        fmt(format_args!(
+                            "Online CPUs     {}",
+                            if crate::smp::online() { 2 } else { 1 }
+                        )),
                         fmt(format_args!("PIT ticks     {}", t)),
                         fmt(format_args!("Compositions     {}", self.frames)),
                         fmt(format_args!(

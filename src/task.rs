@@ -14,7 +14,10 @@ unsafe extern "C" fn schedule(sp: usize, irq: usize) -> usize {
     if irq != 0 {
         TICKS.fetch_add(1, Relaxed);
     }
-    ACTIVE = if ACTIVE == 0 && net::DONE.load(Acquire) < net::REQUEST.load(Acquire) {
+    ACTIVE = if !crate::smp::online()
+        && ACTIVE == 0
+        && net::DONE.load(Acquire) < net::REQUEST.load(Acquire)
+    {
         1
     } else {
         0

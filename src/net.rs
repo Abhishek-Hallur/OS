@@ -59,16 +59,23 @@ pub fn test() {
     assert!(receive(p).is_none());
     log("CHECKSUM\n")
 }
+pub fn submit() {
+    REQUEST.fetch_add(1, Release);
+    crate::smp::notify();
+}
+pub fn service() {
+    let seq = DONE.load(Relaxed) + 1;
+    if let Some(reply) = receive(echo(seq)) {
+        if reply[20] == 0 && checksum(&reply[20..]) == 0 && reply[28..] == seq.to_be_bytes() {
+            REPLIES.fetch_add(1, Release);
+            log("ECHO\n");
+        }
+    }
+    DONE.store(seq, Release);
+}
 pub extern "C" fn worker() -> ! {
     loop {
-        let seq = DONE.load(Relaxed) + 1;
-        if let Some(reply) = receive(echo(seq)) {
-            if reply[20] == 0 && checksum(&reply[20..]) == 0 && reply[28..] == seq.to_be_bytes() {
-                REPLIES.fetch_add(1, Release);
-                log("ECHO\n");
-            }
-        }
-        DONE.store(seq, Release);
+        service();
         unsafe { core::arch::asm!("int 129") }
     }
 }

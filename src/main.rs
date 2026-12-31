@@ -12,6 +12,7 @@ mod media;
 mod net;
 mod process;
 mod segments;
+mod smp;
 mod storage;
 mod task;
 mod vm;
@@ -31,7 +32,7 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
     let mut screen = boot(handle, system);
     log("EXIT\n");
     let guard = screen.pool.alloc(82).unwrap();
-    init(&mut screen.pool, guard);
+    init(&mut screen.pool, guard, screen.trampoline);
     log("PAGING\n");
     #[cfg(fault_probe)]
     asm!("xor rax,rax","mov rax,[rax]",out("rax")_);
@@ -59,7 +60,8 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         log("USER_OK\n");
     }
     net::test();
-    net::REQUEST.store(1, core::sync::atomic::Ordering::Release);
+    smp::start(screen.trampoline);
+    net::submit();
     let canvas = &mut *(screen.pool.alloc(768).unwrap() as *mut gfx::Canvas);
     let store = storage::Storage::new(&mut screen.pool);
     let mut ui = desk::Desk::new(screen.ram, store);

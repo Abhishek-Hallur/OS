@@ -1,0 +1,32 @@
+"""Luma VM acceptance suite. Serialized by design. No existing user volume attached."""
+from pathlib import Path
+import subprocess as sp, sys, os, hashlib
+from PIL import Image
+os.chdir(Path(__file__).resolve().parent)
+report=Path('reports')
+def run(cmd,timeout=65):
+    print(cmd, flush=True)
+    r=sp.run([sys.executable,'-B',*cmd.split()],timeout=timeout,capture_output=True,text=True)
+    if r.returncode:
+        print(r.stdout,r.stderr)
+        raise SystemExit(r.returncode)
+    return r.stdout
+def check(name,flags):
+    output=run('vm.py '+flags)
+    (report/(name+'.log')).write_text(output)
+    print('  '+output.splitlines()[0],flush=True)
+print(run('build.py'),run('verify.py'))
+for flavor in ('fault','isolation'):
+    run('build.py '+flavor)
+    check(flavor,flavor)
+for name,flags in [('desktop-96','small test'),('q35','q35 test'),('smp','smp test')]:
+    check(name,flags)
+for name in ['desktop','shell','calc','words','movie','network']:
+    Image.open('out/'+name+'.ppm').save(report/(name+'.png'))
+print(run('storage_test.py',120))
+for name in ['record','recover','remount']:
+    (report/(name+'.log')).write_bytes(Path('out/'+name+'.log').read_bytes())
+print(run('bench.py',180)[-200:])
+(report/'final.csv').write_bytes(Path('out/bench.csv').read_bytes())
+(report/'validated.sha256').write_text(hashlib.sha256(Path('out/Luma.iso').read_bytes()).hexdigest()+'  Luma.iso\n')
+

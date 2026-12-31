@@ -1,0 +1,173 @@
+//! Restricted two-CPU xAPIC transport for QEMU TCG. The boot CPU owns
+//! device I/O. A second CPU drains queued loopback work, then halts.
+use crate::{
+    hal::{idle, log, ticks, Pool},
+    net,
+};
+use core::{
+    arch::{asm, global_asm, x86_64::__cpuid},
+    ptr::{read_volatile, write_volatile},
+    sync::atomic::{AtomicU32, Ordering::*},
+};
+static STATE: AtomicU32 = AtomicU32::new(0);
+static mut AP_IDT: [u128; 256] = [0; 256];
+pub fn online() -> bool {
+    STATE.load(Acquire) == 1
+}
+pub fn supported() -> bool {
+    let id = __cpuid(0x40000000);
+    let info = __cpuid(1);
+    id.ebx == u32::from_le_bytes(*b"TCGT")
+        && id.ecx == u32::from_le_bytes(*b"CGTC")
+        && id.edx == u32::from_le_bytes(*b"GTCG")
+        && (info.ebx >> 16) & 255 == 2
+        && info.ebx >> 24 == 0
+        && info.edx & 512 != 0
+}
+global_asm!(
+    ".code16",
+    ".global ap_blob",
+    "ap_blob:",
+    "cli",
+    "cld",
+    "mov ax,cs",
+    "mov ds,ax",
+    "lgdt [0x100]",
+    "mov eax,0x620",
+    "mov cr4,eax",
+    "mov eax,dword ptr [0x110]",
+    "mov cr3,eax",
+    "mov ecx,0xc0000080",
+    "rdmsr",
+    "or eax,0x900",
+    "wrmsr",
+    "mov ebx,dword ptr [0x114]",
+    "mov eax,0x80010033",
+    "mov cr0,eax",
+    ".byte 0x66,0xea",
+    ".global jump_target",
+    "jump_target:",
+    ".long 0",
+    ".word 8",
+    ".code64",
+    ".global long_entry",
+    "long_entry:",
+    "mov ax,16",
+    "mov ds,ax",
+    "mov es,ax",
+    "mov ss,ax",
+    "mov rsp,[rbx+0x118]",
+    "sub rsp,32",
+    "call qword ptr [rbx+0x120]",
+    "ud2",
+    ".global ap_end",
+    "ap_end:",
+    ".global ipi",
+    "ipi:",
+    "push rax",
+    "mov eax,0xfee000b0",
+    "mov dword ptr [rax],0",
+    "pop rax",
+    "iretq",
+    ".global spurious",
+    "spurious:",
+    "iretq",
+    ".global ap_fault",
+    "ap_fault:",
+    "mov al,33",
+    "out 233,al",
+    "cli",
+    "2: hlt",
+    "jmp 2b"
+);
+extern "C" {
+    static ap_blob: u8;
+    static ap_end: u8;
+    static jump_target: u8;
+    static long_entry: u8;
+    fn ipi();
+    fn spurious();
+    fn ap_fault();
+}
+pub unsafe fn prepare(page: usize, root: usize, pool: &mut Pool) {
+    let code = &raw const ap_blob as usize;
+    let size = &raw const ap_end as usize - code;
+    assert!(size < 256);
+    core::ptr::copy_nonoverlapping(code as *const u8, page as *mut u8, size);
+    let put = |off: usize, value: usize| ((page + off) as *mut usize).write_unaligned(value);
+    ((page + (&raw const jump_target as usize - code)) as *mut u32)
+        .write_unaligned((page + (&raw const long_entry as usize - code)) as u32);
+    put(0x100, 23 | ((page + 0x130) << 16));
+    put(0x110, root | (page << 32));
+    put(0x118, pool.alloc(16).unwrap() + 65536);
+    put(0x120, secondary as *const () as usize);
+    put(0x130, 0);
+    put(0x138, 0x00af9b000000ffff);
+    put(0x140, 0x00cf93000000ffff);
+}
+unsafe fn apic(r: usize, v: u32) {
+    write_volatile((0xfee00000 + r) as *mut u32, v)
+}
+unsafe fn send(v: u32) {
+    for _ in 0..100000 {
+        if read_volatile(0xfee00300 as *const u32) & 4096 == 0 {
+            apic(0x310, 1 << 24);
+            apic(0x300, v);
+            return;
+        }
+        core::hint::spin_loop()
+    }
+}
+pub unsafe fn start(page: usize) {
+    if page == 0 {
+        return;
+    }
+    log("AP_INIT\n");
+    send(0xc500);
+    let t = ticks();
+    while ticks() - t < 2 {
+        idle()
+    }
+    send(0x4600 | (page >> 12) as u32);
+    while !online() && ticks() - t < 30 {
+        idle()
+    }
+    if STATE.compare_exchange(0, 2, AcqRel, Acquire).is_ok() {
+        log("AP_FALLBACK\n")
+    }
+}
+pub fn notify() {
+    if online() {
+        unsafe { send(0x40f1) }
+    }
+}
+unsafe extern "C" fn secondary() -> ! {
+    for i in 0..256 {
+        let addr = match i {
+            241 => ipi as *const (),
+            255 => spurious as *const (),
+            _ => ap_fault as *const (),
+        } as u128;
+        AP_IDT[i] = (addr & 65535) | (8 << 16) | (0x8e00 << 32) | ((addr & !65535) << 32);
+    }
+    let desc = [4095u64 | ((&raw const AP_IDT as u64) << 16), 0];
+    asm!("lidt [{}]",in(reg)&desc);
+    apic(0x80, 0);
+    apic(0xf0, 0x1ff);
+    if __cpuid(1).ebx >> 24 != 1 || STATE.compare_exchange(0, 1, AcqRel, Acquire).is_err() {
+        loop {
+            asm!("cli; hlt")
+        }
+    }
+    log("AP1_READY\n");
+    loop {
+        // Disable interrupts before checking the queue. STI and HLT then form an atomic wait.
+        asm!("cli");
+        if net::DONE.load(Acquire) < net::REQUEST.load(Acquire) {
+            log("AP1_WORK\n");
+            net::service()
+        } else {
+            idle()
+        }
+    }
+}
