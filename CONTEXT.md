@@ -12,6 +12,10 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 At this checkpoint the last verified release is `f95edb9`. Local work on IPC, service handles, the probe and VM checks was in progress. Inspect `git status -sb`, `git log -5 --oneline`, `src/ipc.rs` and the latest test results before resuming. Avoid starting a duplicate VM suite. The 0.3 results below cover the release only.
 
+## OS development reading guide
+
+Reviewed these free references at checkpoint `766a43a`. Start with [Writing an OS in Rust](https://os.phil-opp.com/) for kernel basics and QEMU testing. For the current scheduling and IPC work, read [OSTEP](https://pages.cs.wisc.edu/~remzi/OSTEP/) chapters 10, 30 and 32 on multiple CPUs, condition variables and concurrency bugs. Compare sleep and wakeup in [MIT xv6](https://pdos.csail.mit.edu/6.1810/2025/xv6.html). Its RISC-V code needs different trap handling from Luma. This was a reference review only. Inspect pending scheduler edits before changing code.
+
 ## Resume in five minutes
 
 1. Check `git status --short --branch` and `git log -8 --oneline`. Preserve any new user edits. Inspect changes since this handoff before assuming the state below is current.
@@ -40,21 +44,22 @@ At this checkpoint the last verified release is `f95edb9`. Local work on IPC, se
 
 ## Last verified checkpoint
 
-The full sequential validation suite (`python -B validate.py`) completed with exit code 0. Its normal ISO (`out/Luma-0.3.iso`) SHA-256 is `b30c7a391834b3d1e1fff67b6d2bb822a801a9e78930184f09ff22eaaef32a71` (EFI 1,157,120 bytes, ISO 8,437,760 bytes). Median VM launch to desktop was 4,466 ms at 96 MiB (195 ms kernel-to-desktop, 46 ms F3) and 4,409 ms at 192 MiB (188 ms kernel-to-desktop, 42 ms F3). Idle QEMU process averaged 3.125% of one host logical CPU over three 5 s slices. Guest-only idle CPU and resident memory remain unmeasured. No interrupted test at handoff.
+The full sequential validation suite (`python -B validate.py`) completed with exit code 0. Its normal ISO (`out/Luma-0.3.iso`) SHA-256 is `84bdae73c4fa2f1731701eedb7f678b41abad05b1fe96f3d2cc6d1d0d88b246c` (EFI 1,158,144 bytes, ISO 8,437,760 bytes). Median VM launch to desktop was 5,204 ms at 96 MiB (248 ms kernel-to-desktop, 63 ms F3) and 5,072 ms at 192 MiB (257 ms kernel-to-desktop, 65 ms F3). Idle QEMU process averaged 2.187% of one host logical CPU over three 5 s slices. Guest-only idle CPU and resident memory remain unmeasured. No interrupted test at handoff.
 
-Implemented in this checkpoint:
-- `src/ipc.rs`: 8 bounded IPC channel pairs, 4-message FIFO queue per endpoint, 128-byte payload limit, handle transfer move semantics, cancellation (`-125`), peer-close (`-32`), bounded timeout (`-110`), empty/full backpressure (`-11`).
-- `src/services.rs`: 4 per-task `TaskContext` slots with an atomic single-caller guard (`ERR_BUSY = -16`), 16-slot generation-checked handle table with access rights, attenuation (no escalation) and close-on-exit (preserving descriptor 3 for `wc`).
-- `src/process.rs`, `src/main.rs`: wired per-task slot `begin`/`finish`, busy guard handling, and `ipc::tests()` in `user_probe`.
-- `apps/services.rs`, `apps/probe.rs`, `vm.py`: safe SDK wrappers for handles/IPC (ABI ops `10..=15`), ring-3 tests covering rights, backpressure, transfer, cancellation, peer-close and close-on-exit across 32 repeated runs, plus `wait('IPC_OK')` in `vm.py`.
-- Updated `SDK.md`, `ARCHITECTURE.md`, `BUGS.md`, `AUDIT.md`, `PROGRESS.md`, `reports/RESULTS.md`, and `CONTEXT.md`.
+Implemented across the latest two checkpoints:
+- **Checkpoint `766a43a`:** `src/ipc.rs` (8 bounded IPC channel pairs, 4-message FIFO queue per endpoint, 128-byte payload limit, handle transfer move semantics, cancellation `-125`, peer-close `-32`, bounded timeout `-110`, empty/full `-11`), `src/services.rs` (4 per-task `TaskContext` slots, atomic single-caller guard `ERR_BUSY = -16`, 16-slot generation-checked handle table with rights, attenuation and close-on-exit preserving descriptor 3 for `wc`), `apps/services.rs` & `apps/probe.rs` (ABI ops `10..=15` and 32x ring-3 close-on-exit runs).
+- **Current checkpoint:**
+  - `src/process.rs`, `src/task.rs`: replaced global `KERNEL_SP`/`BUDGET` with per-CPU 32-byte aligned `CPU_FRAMES: [CpuFrame; 2]` indexed by APIC ID via `cpuid` leaf 1 (`kernel_sp`, `budget`, `task_slot`, `user_active`).
+  - `src/ipc.rs`: implemented real interruptible PIT-bounded waits in `ipc::recv` (capped at `MAX_WAIT_TICKS = 50`) using atomic `cli` check + `hal::idle()` (`sti; hlt`), restoring the caller's original `IF` flag on every return path; wakes on message arrival, cancellation, peer-close, or deadline expiration.
+  - `apps/probe.rs`: verified real ring-3 blocking timeout (`ticks() - t0 >= 2`) on every one of the 32 repeated runs.
+  - Updated `SDK.md`, `ARCHITECTURE.md`, `BUGS.md`, `PROGRESS.md`, `reports/RESULTS.md`, and `CONTEXT.md`.
 
 Note: [releases/Luma-0.3-iso.zip](releases/Luma-0.3-iso.zip) still contains the previous `f95edb9` release ISO (`e585fd34...`). Do not confuse it with the newly validated `out/Luma-0.3.iso`.
 
 ## Next work package — browser prerequisites (continued)
 
-1. The synchronous runner now has per-task `TaskContext` slots with an atomic single-caller guard (`ERR_BUSY = -16`), generation-checked handles, access rights, close-on-exit, and bounded IPC channel pairs (ABI ops `10..=15`).
-2. Next: add per-CPU trap frames (`KERNEL_SP` / `BUDGET`) and interruptible wait queues so two ring-3 callers can run concurrently across tasks/CPUs with real blocking IPC waits (instead of returning `-110` immediately with `IF=0`).
+1. Per-CPU `CPU_FRAMES` and interruptible PIT-bounded IPC waits are now verified in QEMU. `services::ACTIVE_SLOT` still enforces a single-caller invariant.
+2. Next: add per-CPU TSS/RSP0 and GDT slots (so CPU 1 can safely enter ring 3) and enable concurrent multi-task ring-3 dispatch with cross-CPU IPC wakeup and isolation tests.
 3. Continue toward user-mode window services, event waits, filesystem growth (beyond 8 flat 2048-byte ASCII slots), and an isolated VM network peer. Follow the browser gates in BROWSER.md. Respect the resource cap. A full Chromium source checkout and build exceeds the present VM and storage budget.
 4. Maintain all other open requirements in the audit, including real device drivers, accounts, accessibility, secure updates, recovery, office/media tools and comparable workload tests. No matching Windows or Linux comparison has been run.
 

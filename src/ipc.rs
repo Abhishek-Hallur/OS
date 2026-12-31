@@ -5,6 +5,7 @@
 pub const MAX_CHANNELS: usize = 8;
 pub const QUEUE_CAP: usize = 4;
 pub const MAX_MSG_BYTES: usize = 128;
+pub const MAX_WAIT_TICKS: usize = 50;
 
 pub const ERR_BAD_HANDLE: isize = -9;
 pub const ERR_AGAIN: isize = -11;
@@ -43,6 +44,7 @@ impl Message {
 struct Endpoint {
     open: bool,
     cancelled: bool,
+    waiting: bool,
     head: u8,
     count: u8,
     queue: [Message; QUEUE_CAP],
@@ -53,6 +55,7 @@ impl Endpoint {
         Self {
             open: false,
             cancelled: false,
+            waiting: false,
             head: 0,
             count: 0,
             queue: [Message::empty(); QUEUE_CAP],
@@ -102,6 +105,8 @@ pub unsafe fn close_endpoint(channel: u8, side: u8) {
     }
     ch.ends[s].open = false;
     ch.ends[s].cancelled = true;
+    ch.ends[s].waiting = false;
+    ch.ends[1 - s].waiting = false;
     // Drain any queued messages and close any transferred endpoints inside them.
     let pending = ch.ends[s].count as usize;
     let head = ch.ends[s].head as usize;
@@ -157,6 +162,7 @@ pub unsafe fn send(
         msg.data[..payload.len()].copy_from_slice(payload);
     }
     peer.count += 1;
+    peer.waiting = false;
     Ok(payload.len())
 }
 
@@ -171,39 +177,66 @@ pub unsafe fn recv(
     if idx >= MAX_CHANNELS || s > 1 {
         return Err(ERR_BAD_HANDLE);
     }
-    let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
-    if !ch.used || !ch.ends[s].open {
-        return Err(ERR_BAD_HANDLE);
-    }
-    let peer_open = ch.ends[1 - s].open;
-    let me = &mut ch.ends[s];
-    if me.count > 0 {
-        let head = me.head as usize;
-        let msg = &mut me.queue[head];
-        let n = (msg.len as usize).min(out.len());
-        if n > 0 {
-            out[..n].copy_from_slice(&msg.data[..n]);
+    let start = crate::hal::ticks();
+    let deadline = start.saturating_add(timeout_ticks.min(MAX_WAIT_TICKS) as u64);
+    let mut saved_flags: usize;
+    core::arch::asm!("pushfq; pop {}", out(reg) saved_flags);
+    let restore_flags = |flags: usize| {
+        if flags & 0x200 != 0 {
+            core::arch::asm!("sti");
+        } else {
+            core::arch::asm!("cli");
         }
-        let xfer = msg.xfer.take();
-        msg.len = 0;
-        msg.data.fill(0);
-        me.head = ((head + 1) % QUEUE_CAP) as u8;
-        me.count -= 1;
-        return Ok((n, xfer));
+    };
+    loop {
+        core::arch::asm!("cli");
+        let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
+        if !ch.used || !ch.ends[s].open {
+            restore_flags(saved_flags);
+            return Err(ERR_BAD_HANDLE);
+        }
+        let peer_open = ch.ends[1 - s].open;
+        let me = &mut ch.ends[s];
+        if me.count > 0 {
+            me.waiting = false;
+            let head = me.head as usize;
+            let msg = &mut me.queue[head];
+            let n = (msg.len as usize).min(out.len());
+            if n > 0 {
+                out[..n].copy_from_slice(&msg.data[..n]);
+            }
+            let xfer = msg.xfer.take();
+            msg.len = 0;
+            msg.data.fill(0);
+            me.head = ((head + 1) % QUEUE_CAP) as u8;
+            me.count -= 1;
+            restore_flags(saved_flags);
+            return Ok((n, xfer));
+        }
+        if me.cancelled {
+            me.waiting = false;
+            me.cancelled = false;
+            restore_flags(saved_flags);
+            return Err(ERR_CANCELED);
+        }
+        if !peer_open {
+            me.waiting = false;
+            restore_flags(saved_flags);
+            return Err(ERR_PIPE);
+        }
+        if timeout_ticks == 0 {
+            restore_flags(saved_flags);
+            return Err(ERR_AGAIN);
+        }
+        if crate::hal::ticks() >= deadline {
+            me.waiting = false;
+            restore_flags(saved_flags);
+            return Err(ERR_TIMEOUT);
+        }
+        me.waiting = true;
+        // Interruptible bounded wait: sleep until next PIT tick or wakeup.
+        crate::hal::idle();
     }
-    if me.cancelled {
-        me.cancelled = false;
-        return Err(ERR_CANCELED);
-    }
-    if !peer_open {
-        return Err(ERR_PIPE);
-    }
-    // Single-CPU synchronous syscalls execute with IF=0, so we must not
-    // spin on PIT ticks here. A non-zero bounded wait reports ETIMEDOUT.
-    if timeout_ticks > 0 {
-        return Err(ERR_TIMEOUT);
-    }
-    Err(ERR_AGAIN)
 }
 
 pub unsafe fn cancel(channel: u8, side: u8) -> Result<(), isize> {
@@ -217,6 +250,7 @@ pub unsafe fn cancel(channel: u8, side: u8) -> Result<(), isize> {
         return Err(ERR_BAD_HANDLE);
     }
     ch.ends[s].cancelled = true;
+    ch.ends[s].waiting = false;
     Ok(())
 }
 
@@ -248,9 +282,11 @@ pub unsafe fn tests() {
         assert!(b.ipc_recv_local(hb, &mut buf, 0) == Ok((1, None)));
         assert!(buf[0] == i as u8);
     }
-    // Empty queue: non-blocking returns EAGAIN, bounded wait returns ETIMEDOUT.
+    // Empty queue: non-blocking returns EAGAIN, bounded wait actually sleeps and returns ETIMEDOUT.
     assert!(b.ipc_recv_local(hb, &mut buf, 0) == Err(ERR_AGAIN));
-    assert!(b.ipc_recv_local(hb, &mut buf, 5) == Err(ERR_TIMEOUT));
+    let before = crate::hal::ticks();
+    assert!(b.ipc_recv_local(hb, &mut buf, 2) == Err(ERR_TIMEOUT));
+    assert!(crate::hal::ticks().saturating_sub(before) >= 2);
 
     // Cancel returns ECANCELED once.
     assert!(b.ipc_cancel_local(hb) == 0);

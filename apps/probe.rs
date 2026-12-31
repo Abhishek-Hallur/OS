@@ -41,7 +41,9 @@ pub extern "C" fn app_entry() -> ! {
         assert!(ipc_recv(b, &mut buf, 0) == Ok((1, None)) && buf[0] == i + 10);
     }
     assert!(ipc_recv(b, &mut buf, 0) == Err(-11));
-    assert!(ipc_recv(b, &mut buf, 3) == Err(-110));
+    let t0 = ticks();
+    assert!(ipc_recv(b, &mut buf, 2) == Err(-110));
+    assert!(ticks() - t0 >= 2);
     assert!(ipc_cancel(b) == 0 && ipc_recv(b, &mut buf, 0) == Err(-125));
 
     // Transfer a fresh handle through a full-rights channel pair.

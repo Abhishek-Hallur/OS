@@ -1,8 +1,8 @@
 # Luma 0.3 validation
 
-**Release SHA-256** `b30c7a391834b3d1e1fff67b6d2bb822a801a9e78930184f09ff22eaaef32a71`. ISO 8,437,760 bytes. EFI image 1,157,120 bytes. Neither size measures runtime memory. The Windows build environment used Rust 1.100.0 and QEMU 11.1.0. All boots used EDK II with TCG software emulation, one emulation thread, below-normal process priority and no external NIC. Storage tests used dedicated regular files in out. No production or hardware readiness claim.
+**Release SHA-256** `84bdae73c4fa2f1731701eedb7f678b41abad05b1fe96f3d2cc6d1d0d88b246c`. ISO 8,437,760 bytes. EFI image 1,158,144 bytes. Neither size measures runtime memory. The Windows build environment used Rust 1.100.0 and QEMU 11.1.0. All boots used EDK II with TCG software emulation, one emulation thread, below-normal process priority and no external NIC. Storage tests used dedicated regular files in out. No production or hardware readiness claim.
 
-The complete serial validation command returned zero. See the [configuration matrix](hardware.csv), [panel test](panels.log), [quick controls](controls.png) and [overview](overview.png). The isolation image completed `IPC_OK`, 32 probe exits and reported `SYSCALL_OK`, `FAULTS_CONTAINED` and `USER_OK`.
+The complete serial validation command returned zero. See the [configuration matrix](hardware.csv), [panel test](panels.log), [quick controls](controls.png) and [overview](overview.png). The isolation image completed `IPC_OK` (with real PIT-tick bounded wait), 32 probe exits (each verifying `ticks() - t0 >= 2` on timeout) and reported `SYSCALL_OK`, `FAULTS_CONTAINED` and `USER_OK`.
 
 ## Evidence
 
@@ -27,14 +27,14 @@ The desktop suite drives the i8042 input path, creates text and verifies masks f
 
 | Guest RAM | Launch to entry | Launch to desktop | Kernel entry to desktop | F3 to presentation |
 |---|---:|---:|---:|---:|
-| 96 MiB | 4,271 ms | 4,466 ms | 195 ms | 46 ms |
-| 192 MiB | 4,226 ms | 4,409 ms | 188 ms | 42 ms |
+| 96 MiB | 4,944 ms | 5,204 ms | 248 ms | 63 ms |
+| 192 MiB | 4,827 ms | 5,072 ms | 257 ms | 65 ms |
 
 The host polls an E9 trace at a requested 4 ms interval. Launch timing starts before QEMU process creation. Entry occurs before firmware exit. Desktop timing ends after the first canvas copy. The F3 metric includes monitor command delivery and ends on presentation, before animation completion. Individual F3 times ranged from 43 to 66 ms. Host scheduling and emulation introduce variability. These numbers do not measure physical display latency. 96 MiB is a verified guest allocation, not a resident memory measurement or minimum. CPU energy, GPU throughput, long-run storage latency, load balancing and scheduler tails are unmeasured.
 
 Launch to desktop ranged from 4.325 to 5.675 s at 96 MiB and 4.790 to 9.125 s at 192 MiB. These are fresh VM processes. Host caches were not reset.
 
-[Idle sampling](idle.json) measured 3.125% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
+[Idle sampling](idle.json) measured 2.187% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
 
 ## Unsupported and untested
 

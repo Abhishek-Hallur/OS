@@ -17,10 +17,31 @@ struct Process {
     io: usize,
 }
 static mut APPS: [Option<Process>; 2] = [None; 2];
+pub const MAX_CPUS: usize = 2;
+
+#[repr(C, align(32))]
+pub struct CpuFrame {
+    pub kernel_sp: usize,
+    pub budget: u32,
+    pub task_slot: u32,
+    pub user_active: u32,
+    pub _pad: [u32; 3],
+}
+
+impl CpuFrame {
+    const fn empty() -> Self {
+        Self {
+            kernel_sp: 0,
+            budget: 0,
+            task_slot: u32::MAX,
+            user_active: 0,
+            _pad: [0; 3],
+        }
+    }
+}
+
 #[no_mangle]
-static mut KERNEL_SP: usize = 0;
-#[no_mangle]
-static mut BUDGET: u32 = 0;
+pub static mut CPU_FRAMES: [CpuFrame; MAX_CPUS] = [const { CpuFrame::empty() }; MAX_CPUS];
 unsafe fn map(table: usize, i: usize, value: u64) {
     assert!(i < 512);
     (table as *mut u64).add(i).write(value)
@@ -144,7 +165,7 @@ pub fn set(i: usize, installed: bool) -> bool {
     }
 }
 extern "C" {
-    fn enter_user(root: usize, ip: usize, stack: usize) -> usize;
+    fn enter_user(root: usize, ip: usize, stack: usize, slot: usize) -> usize;
     pub fn user_exit();
     pub fn invalid_instruction();
     pub fn protection_fault();
@@ -170,7 +191,7 @@ pub fn run(id: usize, s: &str) -> Text<96> {
             result.set("Runner busy");
             return result;
         }
-        let n = enter_user(p.root, p.entry, BASE + 0x200000 - 40);
+        let n = enter_user(p.root, p.entry, BASE + 0x200000 - 40, id);
         crate::services::finish(id);
         if n <= 96 {
             if let Ok(value) = core::str::from_utf8(&buf[4096..4096 + n]) {
@@ -210,14 +231,26 @@ global_asm!(
     "push rax",
     "sub rsp,520",
     "fxsave64 [rsp]",
-    "mov [rip+KERNEL_SP],rsp",
-    "mov dword ptr [rip+BUDGET],12",
-    "mov cr3,rcx",
+    "mov r12,rcx",
+    "mov r13,rdx",
+    "mov r14,r8",
+    "mov r15,r9",
+    "mov eax,1",
+    "cpuid",
+    "and ebx,1",
+    "shl rbx,5",
+    "lea rax,[rip+CPU_FRAMES]",
+    "add rax,rbx",
+    "mov [rax],rsp",
+    "mov dword ptr [rax+8],12",
+    "mov [rax+12],r15d",
+    "mov dword ptr [rax+16],1",
+    "mov cr3,r12",
     "push 43",
-    "push r8",
+    "push r14",
     "push 514",
     "push 51",
-    "push rdx",
+    "push r13",
     "mov ax,43",
     "mov ds,ax",
     "mov es,ax",
@@ -301,8 +334,17 @@ global_asm!(
     "mov ds,dx",
     "mov es,dx",
     "mov ss,dx",
-    "mov rsp,[rip+KERNEL_SP]",
-    "mov qword ptr [rip+KERNEL_SP],0",
+    "mov r10,rax",
+    "mov eax,1",
+    "cpuid",
+    "and ebx,1",
+    "shl rbx,5",
+    "lea r11,[rip+CPU_FRAMES]",
+    "add r11,rbx",
+    "mov rsp,[r11]",
+    "mov qword ptr [r11],0",
+    "mov dword ptr [r11+16],0",
+    "mov rax,r10",
     "fxrstor64 [rsp]",
     "add rsp,520",
     "pop rcx",

@@ -4,7 +4,7 @@
 
 ## 0.3 checkpoint
 
-Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes the older matrix below. Returning calls and the memory probe landed in c8352c2. Desktop panels and file previews landed in db1bbf1. Per-task invocation contexts, generation-checked handles, rights attenuation, close-on-exit and bounded IPC channel pairs (ABI ops `10..=15`) are implemented and verified by the full [serial suite](reports/RESULTS.md) (`IPC_OK`, 32x `PROBE_EXIT`, ISO SHA-256 `b30c7a391834b3d1e1fff67b6d2bb822a801a9e78930184f09ff22eaaef32a71`). Next, move to per-CPU trap frames and interruptible wait queues for concurrent user dispatch and real blocking IPC waits.
+Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes the older matrix below. Returning calls and the memory probe landed in c8352c2. Desktop panels and file previews landed in db1bbf1. Per-task invocation contexts, generation-checked handles, rights attenuation, close-on-exit and bounded IPC channel pairs (ABI ops `10..=15`) landed in `766a43a`. Per-CPU 32-byte trap frames (`CPU_FRAMES`, indexed by APIC ID) and interruptible PIT-bounded IPC waits (`sti; hlt`, capped at 50 ticks, restoring caller `IF`) are implemented and verified by the full [serial suite](reports/RESULTS.md) (ISO SHA-256 `84bdae73c4fa2f1731701eedb7f678b41abad05b1fe96f3d2cc6d1d0d88b246c`). Next, add per-CPU TSS/RSP0 and concurrent ring-3 dispatch with cross-CPU IPC wakeup, plus user-mode window services and filesystem growth.
 
 ## Earlier feature completion matrix
 
