@@ -2,6 +2,12 @@
 
 The project is unfinished. The user wants a practical, reliable, lightweight desktop OS with its own kernel, genuine applications and a refined original interface. A boot screen or visual imitation is insufficient. Use the existing repository [Abhishek-Hallur/OS](https://github.com/Abhishek-Hallur/OS), branch `main`. This file is a resumption record. It does not start another model or schedule development automatically.
 
+## Checkpoint policy
+
+Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
+
+At this checkpoint the last verified release is `f95edb9`. Local work on IPC, service handles, the probe and VM checks was in progress. Inspect `git status -sb`, `git log -5 --oneline`, `src/ipc.rs` and the latest test results before resuming. Avoid starting a duplicate VM suite. The 0.3 results below cover the release only.
+
 ## Resume in five minutes
 
 1. Check `git status --short --branch` and `git log -8 --oneline`. Preserve any new user edits. Inspect changes since this handoff before assuming the state below is current.
@@ -30,15 +36,17 @@ The project is unfinished. The user wants a practical, reliable, lightweight des
 
 ## Last verified checkpoint
 
-The 0.3 full serial suite completed with exit code 0. Its normal ISO SHA-256 is `e585fd349bbc0dd2d8dfcf08be40f6593c3e5a62d8e5a6005daecf843a539b42`. The [release archive](releases/Luma-0.3-iso.zip) contains that image. Median VM launch to desktop was 4.521 seconds at 96 MiB and 5.447 seconds at 192 MiB. The idle QEMU process averaged 3.432% of one host logical CPU over about 15 seconds. Actual guest idle CPU and resident memory remain unmeasured. There was no interrupted test at handoff.
+- Previous released 0.3 checkpoint (`f95edb9`): ISO SHA-256 `e585fd349bbc0dd2d8dfcf08be40f6593c3e5a62d8e5a6005daecf843a539b42`, median launch to desktop 4.521 s (96 MiB) / 5.447 s (192 MiB), idle host CPU 3.432%.
+- **In-progress checkpoint (not yet committed/pushed):** Added `src/ipc.rs` (8 bounded IPC channel pairs, 4-message FIFO queue, 128-byte payload limit, handle transfer move semantics, cancellation `-125`, peer-close `-32`, bounded timeout `-110`, empty/full `-11`), refactored `src/services.rs` into 4 per-task `TaskContext` slots with an atomic single-caller guard (`ERR_BUSY = -16`), 16-slot generation-checked handle table with access rights, attenuation and close-on-exit (preserving descriptor 3 for `wc`), updated `src/process.rs`, `src/main.rs`, `apps/services.rs`, `apps/probe.rs`, `vm.py` (`wait('IPC_OK')`), `SDK.md`, `ARCHITECTURE.md`, `BUGS.md`, and `AUDIT.md`.
+- Focused test run passed with exit code 0: `build.py`, `verify.py` (EFI verified `b30c7a391834b3d1e1fff67b6d2bb822a801a9e78930184f09ff22eaaef32a71`), `build.py isolation`, `vm.py isolation` (`IPC_OK`, 32x `PROBE_EXIT`, `SYSCALL_OK`, `FAULTS_CONTAINED`, `CALC_EXIT`, `WORDS_EXIT`, `USER_OK`), and `vm.py small test`.
+- Full sequential `python -B validate.py` is currently running; once it exits 0, update `reports/RESULTS.md`, this hash/benchmark section, commit, and push.
 
-## Next work package — browser prerequisites
+## Next work package — browser prerequisites (continued)
 
-1. The synchronous runner still has one saved kernel stack and one active syscall context. Design per-task ownership before concurrent user dispatch. Keep a single-caller invariant until concurrent entry has passed isolation tests.
-2. Add a bounded handle table with generation checks, access rights and close-on-exit. Preserve descriptor 3 read behavior for wc. Then add bounded IPC channel pairs with transfer rules, backpressure, cancellation and peer-close reporting. Expose safe SDK wrappers and document the ABI.
-3. Test two independent callers, stale handles, permission denial, a full queue, receiver exit, bounded waits and fault cleanup. Verify that existing calculator and word-count commands still work. Keep deliberate faults in diagnostic images only.
-4. Continue toward user-mode window services, event waits, filesystem growth and an isolated VM network peer. Follow the browser gates in BROWSER.md. Respect the resource cap. A full Chromium source checkout and build exceeds the present VM and storage budget.
-5. Maintain all other open requirements in the audit, including real device drivers, accounts, accessibility, secure updates, recovery, office/media tools and comparable workload tests. No matching Windows or Linux comparison has been run.
+1. The synchronous runner now has per-task `TaskContext` slots with an atomic single-caller guard (`ERR_BUSY = -16`), generation-checked handles, access rights, close-on-exit, and bounded IPC channel pairs (ABI ops `10..=15`).
+2. Next: add per-CPU trap frames (`KERNEL_SP` / `BUDGET`) and interruptible wait queues so two ring-3 callers can run concurrently across tasks/CPUs with real blocking IPC waits (instead of returning `-110` immediately with `IF=0`).
+3. Continue toward user-mode window services, event waits, filesystem growth (beyond 8 flat 2048-byte ASCII slots), and an isolated VM network peer. Follow the browser gates in BROWSER.md. Respect the resource cap. A full Chromium source checkout and build exceeds the present VM and storage budget.
+4. Maintain all other open requirements in the audit, including real device drivers, accounts, accessibility, secure updates, recovery, office/media tools and comparable workload tests. No matching Windows or Linux comparison has been run.
 
 ## Verification and handoff
 
