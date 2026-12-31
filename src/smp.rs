@@ -10,7 +10,11 @@ use core::{
     sync::atomic::{AtomicU32, Ordering::*},
 };
 static STATE: AtomicU32 = AtomicU32::new(0);
+static CROSS_REQ: AtomicU32 = AtomicU32::new(0);
+static CROSS_CH: AtomicU32 = AtomicU32::new(u32::MAX);
 static mut AP_IDT: [u128; 256] = [0; 256];
+static mut AP_IST1: usize = 0;
+static mut AP_RSP0: usize = 0;
 pub fn online() -> bool {
     STATE.load(Acquire) == 1
 }
@@ -100,6 +104,8 @@ pub unsafe fn prepare(page: usize, root: usize, pool: &mut Pool) {
     put(0x100, 23 | ((page + 0x130) << 16));
     put(0x110, root | (page << 32));
     put(0x118, pool.alloc(16).unwrap() + 65536);
+    AP_IST1 = pool.alloc(4).unwrap();
+    AP_RSP0 = pool.alloc(8).unwrap() + 32768;
     put(0x120, secondary as *const () as usize);
     put(0x130, 0);
     put(0x138, 0x00af9b000000ffff);
@@ -133,7 +139,25 @@ pub unsafe fn start(page: usize) {
         idle()
     }
     if STATE.compare_exchange(0, 2, AcqRel, Acquire).is_ok() {
-        log("AP_FALLBACK\n")
+        log("AP_FALLBACK\n");
+        return;
+    }
+    // Verify cross-CPU bounded IPC channel delivery and reply.
+    if let Ok(ch) = crate::ipc::create() {
+        CROSS_CH.store(ch as u32, Release);
+        if crate::ipc::send(ch, 0, b"PING", None).is_ok() {
+            CROSS_REQ.store(1, Release);
+            notify();
+            let mut reply = [0u8; 8];
+            if let Ok((4, None)) = crate::ipc::recv(ch, 0, &mut reply, 25) {
+                if &reply[..4] == b"PONG" {
+                    log("CROSS_IPC_OK\n");
+                }
+            }
+        }
+        crate::ipc::close_endpoint(ch, 0);
+        crate::ipc::close_endpoint(ch, 1);
+        CROSS_CH.store(u32::MAX, Release);
     }
 }
 pub fn notify() {
@@ -142,6 +166,7 @@ pub fn notify() {
     }
 }
 unsafe extern "C" fn secondary() -> ! {
+    crate::segments::install(1, AP_IST1, AP_RSP0);
     for i in 0..256 {
         let addr = match i {
             241 => ipi as *const (),
@@ -161,9 +186,19 @@ unsafe extern "C" fn secondary() -> ! {
     }
     log("AP1_READY\n");
     loop {
-        // Disable interrupts before checking the queue. STI and HLT then form an atomic wait.
+        // Disable interrupts before checking queues. STI and HLT then form an atomic wait.
         asm!("cli");
-        if net::DONE.load(Acquire) < net::REQUEST.load(Acquire) {
+        if CROSS_REQ.swap(0, AcqRel) == 1 {
+            let ch = CROSS_CH.load(Acquire);
+            if ch != u32::MAX {
+                let mut buf = [0u8; 8];
+                if let Ok((4, None)) = crate::ipc::recv(ch as u8, 1, &mut buf, 0) {
+                    if &buf[..4] == b"PING" {
+                        let _ = crate::ipc::send(ch as u8, 1, b"PONG", None);
+                    }
+                }
+            }
+        } else if net::DONE.load(Acquire) < net::REQUEST.load(Acquire) {
             log("AP1_WORK\n");
             net::service()
         } else {

@@ -8,7 +8,7 @@ The bootstrap allocator claims pages from the largest suitable conventional regi
 
 ## Dispatch
 
-src/task.rs saves integer and FXSAVE state. On a single CPU, timer interrupts preempt the desktop for queued loopback requests. The worker yields via interrupt 129. With the two-CPU TCG profile, src/smp.rs selects a conventional low page, builds a real-mode startup trampoline and uses xAPIC INIT and SIPI to start APIC ID 1. The AP installs a private IDT, waits in HLT and handles queued loopback work on IPI wakeup. State publication and counters use atomics. Queue checks happen with interrupts disabled before STI and HLT to avoid a missed wakeup. Only this worker is assigned to CPU 1. No general multicore task migration, balancing, ACPI topology enumeration or evidence of parallel host speedup.
+src/task.rs saves integer and FXSAVE state. On a single CPU, timer interrupts preempt the desktop for queued loopback requests. The worker yields via interrupt 129. With the two-CPU TCG profile, src/smp.rs selects a conventional low page, builds a real-mode startup trampoline and uses xAPIC INIT and SIPI to start APIC ID 1. The AP installs its own private GDT, TSS (dedicated `RSP0` and `IST1` stacks) via `src/segments.rs` and a private IDT, verifies cross-CPU bounded IPC (`PING`/`PONG` -> `CROSS_IPC_OK`), waits in HLT and handles queued loopback work on IPI wakeup. State publication and counters use atomics. Queue checks happen with interrupts disabled before STI and HLT to avoid a missed wakeup. Only this worker and cross-CPU IPC test run on CPU 1. No general multicore task migration, balancing, ACPI topology enumeration or evidence of parallel host speedup.
 
 ## Native processes
 

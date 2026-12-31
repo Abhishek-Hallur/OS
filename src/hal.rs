@@ -149,7 +149,7 @@ pub unsafe fn init(pool: &mut Pool, guard: usize, trampoline: usize) {
     }
     crate::vm::protect(&mut t.0, pool, guard, trampoline);
     asm!("mov cr3, {}",in(reg)base);
-    crate::segments::install(pool.alloc(4).unwrap(), pool.alloc(8).unwrap() + 32768);
+    crate::segments::install(0, pool.alloc(4).unwrap(), pool.alloc(8).unwrap() + 32768);
     let cs: u16;
     asm!("mov {0:x},cs",out(reg)cs);
     for i in 0..256 {

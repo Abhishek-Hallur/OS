@@ -1,6 +1,6 @@
 # Luma 0.3 validation
 
-**Release SHA-256** `84bdae73c4fa2f1731701eedb7f678b41abad05b1fe96f3d2cc6d1d0d88b246c`. ISO 8,437,760 bytes. EFI image 1,158,144 bytes. Neither size measures runtime memory. The Windows build environment used Rust 1.100.0 and QEMU 11.1.0. All boots used EDK II with TCG software emulation, one emulation thread, below-normal process priority and no external NIC. Storage tests used dedicated regular files in out. No production or hardware readiness claim.
+**Release SHA-256** `7e122db850bd5fc0573f768491f39f371c177080dd0f3620fec490349b8b312c`. ISO 8,437,760 bytes. EFI image 1,160,704 bytes. Neither size measures runtime memory. The Windows build environment used Rust 1.100.0 and QEMU 11.1.0. All boots used EDK II with TCG software emulation, one emulation thread, below-normal process priority and no external NIC. Storage tests used dedicated regular files in out. No production or hardware readiness claim.
 
 The complete serial validation command returned zero. See the [configuration matrix](hardware.csv), [panel test](panels.log), [quick controls](controls.png) and [overview](overview.png). The isolation image completed `IPC_OK` (with real PIT-tick bounded wait), 32 probe exits (each verifying `ticks() - t0 >= 2` on timeout) and reported `SYSCALL_OK`, `FAULTS_CONTAINED` and `USER_OK`.
 
@@ -11,7 +11,7 @@ The complete serial validation command returned zero. See the [configuration mat
 | ISO verification | Boot catalog, FAT16 chain and EFI bytes verified with verify.py |
 | [PC at 96 MiB](desktop-96.log) | Desktop regression passed on one CPU |
 | [Q35 at 192 MiB](q35.log) | Desktop regression passed on one CPU |
-| [PC at 192 MiB, two vCPUs](smp.log) | Secondary processor started, handled four loopback requests and completed the desktop test |
+| [PC at 192 MiB, two vCPUs](smp.log) | Secondary processor installed its own GDT/TSS/IST1/RSP0 (`AP1_TSS`), completed cross-CPU bounded IPC (`CROSS_IPC_OK`), handled four loopback requests (`AP1_WORK`) and completed the desktop test |
 | [Fault probe](fault.log) | Separate test image reached IST1 on a deliberate kernel null read and halted |
 | [Isolated process probe](isolation.log) | CRC, compressed data round trips, malformed stream rejection, file path and snapshot tests passed. Per-task handle/IPC unit tests (`IPC_OK`) and 32 ring-3 probe exits covering handles, rights, backpressure, transfer, cancellation, peer-close and close-on-exit passed. Three invalid entry points stopped. Calculator and Word Count ran afterward. |
 | [Ring transitions](ring3.log) | Earlier development trace from QEMU debug output shows user CPL 3, fault vectors and INT 80h |
@@ -27,14 +27,14 @@ The desktop suite drives the i8042 input path, creates text and verifies masks f
 
 | Guest RAM | Launch to entry | Launch to desktop | Kernel entry to desktop | F3 to presentation |
 |---|---:|---:|---:|---:|
-| 96 MiB | 4,944 ms | 5,204 ms | 248 ms | 63 ms |
-| 192 MiB | 4,827 ms | 5,072 ms | 257 ms | 65 ms |
+| 96 MiB | 4,225 ms | 4,419 ms | 189 ms | 47 ms |
+| 192 MiB | 4,286 ms | 4,477 ms | 190 ms | 42 ms |
 
 The host polls an E9 trace at a requested 4 ms interval. Launch timing starts before QEMU process creation. Entry occurs before firmware exit. Desktop timing ends after the first canvas copy. The F3 metric includes monitor command delivery and ends on presentation, before animation completion. Individual F3 times ranged from 43 to 66 ms. Host scheduling and emulation introduce variability. These numbers do not measure physical display latency. 96 MiB is a verified guest allocation, not a resident memory measurement or minimum. CPU energy, GPU throughput, long-run storage latency, load balancing and scheduler tails are unmeasured.
 
 Launch to desktop ranged from 4.325 to 5.675 s at 96 MiB and 4.790 to 9.125 s at 192 MiB. These are fresh VM processes. Host caches were not reset.
 
-[Idle sampling](idle.json) measured 2.187% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
+[Idle sampling](idle.json) measured 4.374% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
 
 ## Unsupported and untested
 

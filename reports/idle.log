@@ -1,5 +1,5 @@
-entry 4509 frame 4757 timer 4938
-{'metric': 'QEMU process time as percent of one logical host CPU', 'slices': [{'elapsed_s': 5.0009, 'cpu_s': 0.0}, {'elapsed_s': 5.0007, 'cpu_s': 0.14062}, {'elapsed_s': 5.0004, 'cpu_s': 0.1875}], 'mean_pct': 2.187}
+entry 4710 frame 4911 timer 5097
+{'metric': 'QEMU process time as percent of one logical host CPU', 'slices': [{'elapsed_s': 5.0006, 'cpu_s': 0.20312}, {'elapsed_s': 5.0009, 'cpu_s': 0.21875}, {'elapsed_s': 5.0007, 'cpu_s': 0.23438}], 'mean_pct': 4.374}
 ENTRY
 EXIT
 WX

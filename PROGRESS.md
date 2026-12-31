@@ -4,7 +4,7 @@
 
 ## 0.3 checkpoint
 
-Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes the older matrix below. Returning calls and the memory probe landed in c8352c2. Desktop panels and file previews landed in db1bbf1. Per-task invocation contexts, generation-checked handles, rights attenuation, close-on-exit and bounded IPC channel pairs (ABI ops `10..=15`) landed in `766a43a`. Per-CPU 32-byte trap frames (`CPU_FRAMES`, indexed by APIC ID) and interruptible PIT-bounded IPC waits (`sti; hlt`, capped at 50 ticks, restoring caller `IF`) are implemented and verified by the full [serial suite](reports/RESULTS.md) (ISO SHA-256 `84bdae73c4fa2f1731701eedb7f678b41abad05b1fe96f3d2cc6d1d0d88b246c`). Next, add per-CPU TSS/RSP0 and concurrent ring-3 dispatch with cross-CPU IPC wakeup, plus user-mode window services and filesystem growth.
+Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes the older matrix below. Returning calls and the memory probe landed in c8352c2. Desktop panels and file previews landed in db1bbf1. Per-task contexts, generation-checked handles, rights attenuation, close-on-exit and bounded IPC channel pairs (ABI ops `10..=15`) landed in `766a43a`. Per-CPU `CPU_FRAMES` and interruptible PIT-bounded IPC waits landed in `00ef55d`. Per-CPU GDT/TSS/IST1/RSP0 (`AP1_TSS`), per-CPU `CPU_TASK` slots, spinlock-protected IPC channels and cross-CPU `PING`/`PONG` (`CROSS_IPC_OK`) are verified by the full [serial suite](reports/RESULTS.md) (ISO SHA-256 `7e122db850bd5fc0573f768491f39f371c177080dd0f3620fec490349b8b312c`).
 
 ## Earlier feature completion matrix
 

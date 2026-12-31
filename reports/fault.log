@@ -4,5 +4,5 @@ WX
 GDT
 PAGING
 IST1
-PAGE_FAULT address=0 error=0 rip=9cef59c
+PAGE_FAULT address=0 error=0 rip=9ceef6c
 

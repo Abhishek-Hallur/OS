@@ -2,10 +2,27 @@
 //! Channels are fixed-capacity, single-threaded inside the kernel syscall path,
 //! with FIFO backpressure, handle-transfer move semantics, cancellation and
 //! peer-close reporting. No heap allocation is used.
+use core::sync::atomic::{AtomicBool, Ordering::*};
+
 pub const MAX_CHANNELS: usize = 8;
 pub const QUEUE_CAP: usize = 4;
 pub const MAX_MSG_BYTES: usize = 128;
 pub const MAX_WAIT_TICKS: usize = 50;
+
+static LOCK: AtomicBool = AtomicBool::new(false);
+
+fn lock() {
+    while LOCK
+        .compare_exchange_weak(false, true, Acquire, Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+}
+
+fn unlock() {
+    LOCK.store(false, Release);
+}
 
 pub const ERR_BAD_HANDLE: isize = -9;
 pub const ERR_AGAIN: isize = -11;
@@ -80,6 +97,7 @@ impl Channel {
 static mut CHANNELS: [Channel; MAX_CHANNELS] = [const { Channel::empty() }; MAX_CHANNELS];
 
 pub unsafe fn create() -> Result<u8, isize> {
+    lock();
     for (i, ch) in (&mut *(&raw mut CHANNELS)).iter_mut().enumerate() {
         if !ch.used {
             ch.used = true;
@@ -87,9 +105,11 @@ pub unsafe fn create() -> Result<u8, isize> {
                 *end = Endpoint::empty();
                 end.open = true;
             }
+            unlock();
             return Ok(i as u8);
         }
     }
+    unlock();
     Err(ERR_NO_MEM)
 }
 
@@ -99,8 +119,10 @@ pub unsafe fn close_endpoint(channel: u8, side: u8) {
     if idx >= MAX_CHANNELS || s > 1 {
         return;
     }
+    lock();
     let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
     if !ch.used || !ch.ends[s].open {
+        unlock();
         return;
     }
     ch.ends[s].open = false;
@@ -121,9 +143,9 @@ pub unsafe fn close_endpoint(channel: u8, side: u8) {
     }
     let other_open = ch.ends[1 - s].open;
     if !other_open {
-        // Also drain the opposite side if it still held references.
         ch.used = false;
     }
+    unlock();
     for item in deferred.into_iter().flatten() {
         close_endpoint(item.channel, item.side);
     }
@@ -143,15 +165,19 @@ pub unsafe fn send(
     if idx >= MAX_CHANNELS || s > 1 {
         return Err(ERR_BAD_HANDLE);
     }
+    lock();
     let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
     if !ch.used || !ch.ends[s].open {
+        unlock();
         return Err(ERR_BAD_HANDLE);
     }
     let peer = &mut ch.ends[1 - s];
     if !peer.open {
+        unlock();
         return Err(ERR_PIPE);
     }
     if peer.count as usize >= QUEUE_CAP {
+        unlock();
         return Err(ERR_AGAIN);
     }
     let tail = (peer.head as usize + peer.count as usize) % QUEUE_CAP;
@@ -163,6 +189,7 @@ pub unsafe fn send(
     }
     peer.count += 1;
     peer.waiting = false;
+    unlock();
     Ok(payload.len())
 }
 
@@ -190,8 +217,10 @@ pub unsafe fn recv(
     };
     loop {
         core::arch::asm!("cli");
+        lock();
         let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
         if !ch.used || !ch.ends[s].open {
+            unlock();
             restore_flags(saved_flags);
             return Err(ERR_BAD_HANDLE);
         }
@@ -210,30 +239,36 @@ pub unsafe fn recv(
             msg.data.fill(0);
             me.head = ((head + 1) % QUEUE_CAP) as u8;
             me.count -= 1;
+            unlock();
             restore_flags(saved_flags);
             return Ok((n, xfer));
         }
         if me.cancelled {
             me.waiting = false;
             me.cancelled = false;
+            unlock();
             restore_flags(saved_flags);
             return Err(ERR_CANCELED);
         }
         if !peer_open {
             me.waiting = false;
+            unlock();
             restore_flags(saved_flags);
             return Err(ERR_PIPE);
         }
         if timeout_ticks == 0 {
+            unlock();
             restore_flags(saved_flags);
             return Err(ERR_AGAIN);
         }
         if crate::hal::ticks() >= deadline {
             me.waiting = false;
+            unlock();
             restore_flags(saved_flags);
             return Err(ERR_TIMEOUT);
         }
         me.waiting = true;
+        unlock();
         // Interruptible bounded wait: sleep until next PIT tick or wakeup.
         crate::hal::idle();
     }
@@ -245,12 +280,15 @@ pub unsafe fn cancel(channel: u8, side: u8) -> Result<(), isize> {
     if idx >= MAX_CHANNELS || s > 1 {
         return Err(ERR_BAD_HANDLE);
     }
+    lock();
     let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
     if !ch.used || !ch.ends[s].open {
+        unlock();
         return Err(ERR_BAD_HANDLE);
     }
     ch.ends[s].cancelled = true;
     ch.ends[s].waiting = false;
+    unlock();
     Ok(())
 }
 

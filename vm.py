@@ -49,7 +49,10 @@ try:
     entry,frame,timer=wait('ENTRY'),wait('FRAME'),wait('TIMER')
     print('entry',entry,'frame',frame,'timer',timer)
     wait('ECHO')
-    if 'smp' in sys.argv:wait('AP1_WORK')
+    if 'smp' in sys.argv:
+        wait('AP1_TSS')
+        wait('CROSS_IPC_OK')
+        wait('AP1_WORK')
     if 'isolation' in sys.argv:
         wait('IPC_OK')
         wait('FAULTS_CONTAINED')

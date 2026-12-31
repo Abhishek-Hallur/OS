@@ -13,7 +13,7 @@ Status applies only to the scope written in each row. “Tested and working” d
 | Anonymous user mappings, close, offset reads, size and ticks | Tested and working | SYSCALL_OK in isolation.log. Restricted ABI v1. |
 | General virtual memory and resource reclamation | Partially implemented | Bounded per-app arenas. No demand paging, memory pressure handling or general page return. |
 | Preemption and multicore dispatch | Partially implemented | PIT switch and dedicated AP worker only. No process balancing or AP scheduling fairness. |
-| User sandbox and IPC | Partially implemented | Scoped command snapshots, per-task contexts with generation-checked handles, rights attenuation, close-on-exit and bounded IPC channel pairs (`IPC_OK`, `SYSCALL_OK`). Single-caller invariant remains; the desktop is still privileged. |
+| User sandbox and IPC | Partially implemented | Scoped command snapshots, per-CPU GDT/TSS/IST1/RSP0, per-CPU `CPU_FRAMES` and `CPU_TASK` slots, generation-checked handles, rights attenuation, close-on-exit, spinlock-protected bounded IPC channels with interruptible waits and cross-CPU `PING`/`PONG` (`IPC_OK`, `CROSS_IPC_OK`, `SYSCALL_OK`). Desktop remains privileged. |
 | Accounts, authentication, lock screen, authorization, encryption | Not implemented | No protection for real secrets. File lock is a mutable attribute. |
 | Kernel panic diagnosis and process recovery | Partially implemented | Faults logged, selected user faults terminated. Kernel faults halt. |
 | Driver framework | Partially implemented | Separate modules, fixed hardware discovery. No hot-plug bus or driver isolation. |

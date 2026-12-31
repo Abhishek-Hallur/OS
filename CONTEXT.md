@@ -48,24 +48,25 @@ Reviewed these free references at checkpoint `766a43a`. Start with [Writing an O
 
 ## Last verified checkpoint
 
-The full sequential validation suite (`python -B validate.py`) completed with exit code 0. Its normal ISO (`out/Luma-0.3.iso`) SHA-256 is `84bdae73c4fa2f1731701eedb7f678b41abad05b1fe96f3d2cc6d1d0d88b246c` (EFI 1,158,144 bytes, ISO 8,437,760 bytes). Median VM launch to desktop was 5,204 ms at 96 MiB (248 ms kernel-to-desktop, 63 ms F3) and 5,072 ms at 192 MiB (257 ms kernel-to-desktop, 65 ms F3). Idle QEMU process averaged 2.187% of one host logical CPU over three 5 s slices. Guest-only idle CPU and resident memory remain unmeasured. No interrupted test at handoff.
+The full sequential validation suite (`python -B validate.py`) completed with exit code 0. Its normal ISO (`out/Luma-0.3.iso`) SHA-256 is `7e122db850bd5fc0573f768491f39f371c177080dd0f3620fec490349b8b312c` (EFI 1,160,704 bytes, ISO 8,437,760 bytes). Median VM launch to desktop was 4,419 ms at 96 MiB (189 ms kernel-to-desktop, 47 ms F3) and 4,477 ms at 192 MiB (190 ms kernel-to-desktop, 42 ms F3). Idle QEMU process averaged 4.374% of one host logical CPU over three 5 s slices. Guest-only idle CPU and resident memory remain unmeasured. No interrupted test at handoff.
 
-Implemented across the latest two checkpoints:
-- **Checkpoint `766a43a`:** `src/ipc.rs` (8 bounded IPC channel pairs, 4-message FIFO queue per endpoint, 128-byte payload limit, handle transfer move semantics, cancellation `-125`, peer-close `-32`, bounded timeout `-110`, empty/full `-11`), `src/services.rs` (4 per-task `TaskContext` slots, atomic single-caller guard `ERR_BUSY = -16`, 16-slot generation-checked handle table with rights, attenuation and close-on-exit preserving descriptor 3 for `wc`), `apps/services.rs` & `apps/probe.rs` (ABI ops `10..=15` and 32x ring-3 close-on-exit runs).
+Implemented across the latest three checkpoints:
+- **Checkpoint `766a43a`:** `src/ipc.rs` (8 bounded IPC channel pairs, 4-message FIFO queue per endpoint, 128-byte payload limit, handle transfer move semantics, cancellation `-125`, peer-close `-32`, bounded timeout `-110`, empty/full `-11`), `src/services.rs` (4 per-task `TaskContext` slots, atomic single-caller guard, 16-slot generation-checked handle table with rights, attenuation and close-on-exit preserving descriptor 3 for `wc`), `apps/services.rs` & `apps/probe.rs` (ABI ops `10..=15` and 32x ring-3 close-on-exit runs).
+- **Checkpoint `00ef55d`:** Per-CPU 32-byte aligned `CPU_FRAMES: [CpuFrame; 2]` indexed by APIC ID (`src/process.rs`, `src/task.rs`) and interruptible PIT-bounded waits in `ipc::recv` (capped at 50 ticks, restoring caller `IF`).
 - **Current checkpoint:**
-  - `src/process.rs`, `src/task.rs`: replaced global `KERNEL_SP`/`BUDGET` with per-CPU 32-byte aligned `CPU_FRAMES: [CpuFrame; 2]` indexed by APIC ID via `cpuid` leaf 1 (`kernel_sp`, `budget`, `task_slot`, `user_active`).
-  - `src/ipc.rs`: implemented real interruptible PIT-bounded waits in `ipc::recv` (capped at `MAX_WAIT_TICKS = 50`) using atomic `cli` check + `hal::idle()` (`sti; hlt`), restoring the caller's original `IF` flag on every return path; wakes on message arrival, cancellation, peer-close, or deadline expiration.
-  - `apps/probe.rs`: verified real ring-3 blocking timeout (`ticks() - t0 >= 2`) on every one of the 32 repeated runs.
-  - Updated `SDK.md`, `ARCHITECTURE.md`, `BUGS.md`, `PROGRESS.md`, `reports/RESULTS.md`, and `CONTEXT.md`.
+  - `src/segments.rs`, `src/hal.rs`, `src/smp.rs`: per-CPU GDT, TSS, `RSP0` and `IST1` emergency stacks for CPU 0 and CPU 1 (`AP1_TSS`); IST1 page-fault detection checks both CPUs.
+  - `src/services.rs`: per-CPU `CPU_TASK: [AtomicUsize; 2]` binding indexed by APIC ID so each CPU owns its own active task slot.
+  - `src/ipc.rs`: spinlock (`LOCK: AtomicBool`) guarding shared `CHANNELS` mutations (never held while sleeping or recursing into `close_endpoint`).
+  - `src/smp.rs`, `vm.py`: cross-CPU bounded IPC `PING`/`PONG` verification (`CROSS_IPC_OK`) between CPU 0 and CPU 1 on SMP boot.
+  - Updated `ARCHITECTURE.md`, `BUGS.md`, `AUDIT.md`, `PROGRESS.md`, `reports/RESULTS.md`, and `CONTEXT.md`.
 
 Note: [releases/Luma-0.3-iso.zip](releases/Luma-0.3-iso.zip) still contains the previous `f95edb9` release ISO (`e585fd34...`). Do not confuse it with the newly validated `out/Luma-0.3.iso`.
 
-## Next work package — browser prerequisites (continued)
+## Open remaining architecture scope
 
-1. Per-CPU `CPU_FRAMES` and interruptible PIT-bounded IPC waits are now verified in QEMU. `services::ACTIVE_SLOT` still enforces a single-caller invariant.
-2. Next: add per-CPU TSS/RSP0 and GDT slots (so CPU 1 can safely enter ring 3) and enable concurrent multi-task ring-3 dispatch with cross-CPU IPC wakeup and isolation tests.
-3. Continue toward user-mode window services, event waits, filesystem growth (beyond 8 flat 2048-byte ASCII slots), and an isolated VM network peer. Follow the browser gates in BROWSER.md. Respect the resource cap. A full Chromium source checkout and build exceeds the present VM and storage budget.
-4. Maintain all other open requirements in the audit, including real device drivers, accounts, accessibility, secure updates, recovery, office/media tools and comparable workload tests. No matching Windows or Linux comparison has been run.
+1. Concurrent ring-3 user processes running simultaneously on CPU 0 and CPU 1 (with cross-CPU fault isolation tests).
+2. User-mode window services, general event waits, filesystem growth (beyond 8 flat 2048-byte ASCII slots), and an isolated VM network peer.
+3. All other open requirements in [AUDIT.md](AUDIT.md) and [BROWSER.md](BROWSER.md) (drivers, accounts, accessibility, secure updates, recovery, office/media tools, comparable workload tests).
 
 ## Verification and handoff
 

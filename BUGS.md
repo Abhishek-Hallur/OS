@@ -4,7 +4,7 @@
 |---|---|---|---|
 | K01 | Blocker | Window manager and most programs share supervisor privileges. An unexpected kernel fault halts the guest. | Independently crash and restart each GUI process with protected IPC. |
 | K02 | Blocker | CPU 1 handles one worker only. No general thread lifecycle or scheduler fairness. | Verify cancellation, wakeup and scheduling latency under controlled contention. |
-| K03 | Medium | Trap frames are now per-CPU (`CPU_FRAMES`) and IPC supports interruptible bounded waits, but `services::ACTIVE_SLOT` keeps a single-caller invariant until concurrent multi-CPU user dispatch has isolated per-CPU TSS/RSP0 and cross-CPU wakeup tests. | Run two independent ring-3 tasks concurrently across CPUs with cross-CPU IPC wakeup and fault isolation. |
+| K03 | Low | Per-CPU GDT/TSS/IST1/RSP0, per-CPU `CPU_FRAMES`, per-CPU `CPU_TASK` slots, spinlock-protected IPC channels and cross-CPU `PING`/`PONG` (`CROSS_IPC_OK`) are verified. Remaining: concurrent ring-3 user entry scheduled from CPU 1. | Schedule and fault-isolate two independent ring-3 processes running simultaneously on CPU 0 and CPU 1. |
 | F01 | Blocker | Fixed snapshots lack authenticated ownership, general directories and a migration protocol. | Validate torn writes and upgrades against a copy of each supported format. |
 | F02 | High | Each durable edit rewrites a 23,040-byte body and 512-byte commit sector. Device completion uses bounded polling. | Introduce event-driven completion and explicit durability boundaries without losing acknowledged edits. |
 | F03 | High | Commands recompiled with different bytes can appear removed on an older mounted volume. | Version the catalog and implement authenticated package migration. |

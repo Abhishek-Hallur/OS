@@ -368,20 +368,28 @@ impl TaskContext {
 }
 
 static mut TASKS: [TaskContext; MAX_TASKS] = [const { TaskContext::empty() }; MAX_TASKS];
-static ACTIVE_SLOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+static CPU_TASK: [AtomicUsize; crate::process::MAX_CPUS] =
+    [const { AtomicUsize::new(usize::MAX) }; crate::process::MAX_CPUS];
+
+#[inline]
+fn current_cpu() -> usize {
+    ((core::arch::x86_64::__cpuid(1).ebx >> 24) & 1) as usize
+}
 
 pub fn acquire_slot(slot: usize) -> Result<(), isize> {
     if slot >= MAX_TASKS {
         return Err(ERR_INVALID);
     }
-    ACTIVE_SLOT
+    let cpu = current_cpu();
+    CPU_TASK[cpu]
         .compare_exchange(usize::MAX, slot, AcqRel, Acquire)
         .map(|_| ())
         .map_err(|_| ERR_BUSY)
 }
 
 pub fn release_slot(slot: usize) {
-    let _ = ACTIVE_SLOT.compare_exchange(slot, usize::MAX, Release, Relaxed);
+    let cpu = current_cpu();
+    let _ = CPU_TASK[cpu].compare_exchange(slot, usize::MAX, Release, Relaxed);
 }
 
 pub unsafe fn begin(slot: usize, pt: usize, io: usize, heap: usize, len: usize) -> Result<(), isize> {
@@ -408,7 +416,7 @@ pub unsafe fn finish(slot: usize) {
 
 #[no_mangle]
 unsafe extern "C" fn dispatch_service(op: usize, a: usize, b: usize, d: usize) -> isize {
-    let slot = ACTIVE_SLOT.load(Acquire);
+    let slot = CPU_TASK[current_cpu()].load(Acquire);
     if slot >= MAX_TASKS {
         return -1;
     }
