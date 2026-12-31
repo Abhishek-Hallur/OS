@@ -89,6 +89,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     let mut canvas = gfx::Canvas::new(pixels, w, h);
     let store = storage::Storage::new(&mut screen.pool);
     let mut ui = desk::Desk::new(screen.ram, store, w as i32, h as i32);
+    ui.set_modes(&screen.modes[..screen.mode_count]);
     let mut dirty = true;
     let mut second = 0;
     let mut first = true;

@@ -57,6 +57,9 @@ pub struct Desk {
     frame: u64,
 
     packets: u64,
+    modes: [(u16, u16); 16],
+    mode_count: usize,
+    set_scroll: i32,
 }
 impl Desk {
     pub fn new(ram: usize, mut store: crate::storage::Storage, width: i32, height: i32) -> Self {
@@ -114,6 +117,9 @@ impl Desk {
             frame: 0,
 
             packets: 0,
+            modes: [(0, 0); 16],
+            mode_count: 0,
+            set_scroll: 0,
         };
         if s.vol.enabled[0] {
             s.windows[0].desk = 0;
@@ -156,6 +162,30 @@ impl Desk {
     }
     pub fn clock_rect(&self) -> (i32, i32, i32, i32) {
         (self.w - 78, 5, 68, 28)
+    }
+    pub fn set_modes(&mut self, modes: &[(u16, u16)]) {
+        let n = modes.len().min(16);
+        self.modes[..n].copy_from_slice(&modes[..n]);
+        self.mode_count = n;
+    }
+    pub fn effective_scale(&self) -> usize {
+        match self.vol.ui_scale {
+            1 => 100,
+            2 => 125,
+            3 => 150,
+            4 => 200,
+            _ => {
+                if self.h > 1900 {
+                    200
+                } else if self.h > 1500 {
+                    150
+                } else if self.h > 1100 {
+                    125
+                } else {
+                    100
+                }
+            }
+        }
     }
     pub fn large(&self) -> bool {
         self.vol.large
@@ -579,6 +609,10 @@ impl Desk {
                     } else if (49..=51).contains(&c) {
                         self.vol.theme = (c - 49) as usize;
                         log("THEME\n")
+                    } else if c == 142 {
+                        self.set_scroll = (self.set_scroll - 36).max(0);
+                    } else if c == 143 {
+                        self.set_scroll = (self.set_scroll + 36).min(180);
                     }
                 }
                 5 => match c {
@@ -685,11 +719,29 @@ impl Desk {
                 match i {
                     0 => self.file_click(a, b, w.w, wh),
                     3 => {
-                        if (92..196).contains(&b) && a >= 18 && a < w.w - 18 {
+                        let sb = b + self.set_scroll;
+                        if (92..196).contains(&sb) && a >= 18 && a < w.w - 18 {
                             let col = ((a - 18) * 3 / (w.w - 36).max(1)).clamp(0, 2) as u8;
                             self.key(49 + col);
-                        } else if (230..308).contains(&b) {
-                            self.key(if b < 269 { 52 } else { 53 });
+                        } else if (230..308).contains(&sb) {
+                            self.key(if sb < 269 { 52 } else { 53 });
+                        } else if (468..504).contains(&sb) && a >= 20 && a < w.w - 20 {
+                            let col = ((a - 20) * 5 / (w.w - 40).max(1)).clamp(0, 4) as u8;
+                            self.vol.ui_scale = col;
+                            log("SCALE\n");
+                        } else if (518..556).contains(&sb) && a >= 20 && a < w.w - 20 {
+                            let n = self.mode_count.min(4) + 1;
+                            let col = ((a - 20) * n as i32 / (w.w - 40).max(1))
+                                .clamp(0, (n - 1) as i32) as usize;
+                            if col == 0 {
+                                self.vol.pref_w = 0;
+                                self.vol.pref_h = 0;
+                            } else {
+                                let (mw, mh) = self.modes[col - 1];
+                                self.vol.pref_w = mw;
+                                self.vol.pref_h = mh;
+                            }
+                            log("RES\n");
                         }
                     }
                     4 if b >= 94 && row < 10 => {

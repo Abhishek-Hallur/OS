@@ -48,6 +48,17 @@ Reviewed these free references at checkpoint `766a43a`. Start with [Writing an O
 
 ## Last verified checkpoint
 
+### Verified Display & UI Scale checkpoint (local, unpushed)
+- `src/hal.rs`: Enumerates up to 16 unique valid UEFI GOP modes (`fmt < 2`, `stride >= width`, `<= 3840x2160`), logs `GOP <w>x<h> stride=<s> fmt=<f> modes=<n>`, and logs `GOP_SET_FALLBACK` if `gop.set()` fails.
+- `src/fs.rs`, `src/storage.rs`: Added backward-compatible persistent fields `ui_scale` (`0=Auto`, `1=100%`, `2=125%`, `3=150%`, `4=200%`), `pref_w`, and `pref_h` in reserved snapshot bytes `16656..16661`.
+- `src/desk.rs`, `src/desk/panels.rs`, `src/main.rs`: Added scrollable **Display** section in Settings with UI scale selector (`Auto`/`100%`/`125%`/`150%`/`200%`), detected GOP mode buttons (noting saved preference applies on restart via UEFI GOP), scrollbar indicator, and `Up`/`Down` scrolling.
+- Verified at native `GOP 1920x1080 stride=1920 fmt=1 modes=16`: `build.py` (`EFI 1263104 ISO 8437760`), `verify.py` (`6d9b1e55931e7edd8dbbc459d8c26ac46b00db075df18b3ec15a81e90df5e307`), `vm.py small test` (exit 0), `vm.py panels` (exit 0), and visually inspected `reports/settings.png`.
+- **Untested active resolutions in QEMU:** `res_test.py` probed 1280x720, 1280x800, 1366x768, 1920x1080, 2560x1440, and 3840x2160, and EDK2 returned the same 16-mode table for every run where `hal.rs` auto-selected `1920x1080`. Active rendering of 1024x768, 1280x720, 1280x800, 1366x768, 2560x1440, 3840x2160, and ultrawide remains **untested** and is NOT claimed as working.
+
+### Verified Milestone 1 — preemptive kernel threads with SMP execution (`4e01b69`, local, unpushed)
+- `src/sched.rs`, `src/task.rs`, `src/smp.rs`, `src/main.rs`, `vm.py`: Added bounded 8-thread preemptive round-robin kernel scheduler (16 KiB stacks, quantum=2 ticks, affinity, exit codes, bounded `join` timeout, self-join deadlock rejection, invalid affinity/tid/free-slot/OOM checks, CPU 1 execution via `run_one_ap()`). Fixed a real round-robin starvation bug where thread 0 was skipped when workers yielded.
+- Verified in QEMU (exit 0): `SCHED_OK`, `THREAD_OK`, `AP1_THREAD_OK`, `isolation`, `small test`, and `smp test`.
+
 ### Verified Iteration 2 — real window controls, glass bevels, UI toolkit & damage tracking (local, unpushed)
 - `src/gfx.rs`: Integer 16.16 fixed-point bilinear wallpaper scaling fast paths in `Canvas::wall(theme)`, bounds-clamped `Canvas::show_clamped()`, and vertical specular frosted bevel `Canvas::glass()`.
 - `src/desk/ui.rs`, `src/desk.rs`, `src/desk/panels.rs`, `src/desk/files.rs`: Extracted reusable UI toolkit (`card()`, `divider()`, `badge()`, `button()`, `toggle()`); made traffic-light window controls genuinely functional (Red = close, Yellow = minimize to dock preserving state with amber indicator, Green = maximize/restore, resetting cleanly on snap left/right/center); added `theme_accent(dark)`; applied `Canvas::glass()` to top bar, floating dock, Luma Menu, Quick Controls, and Window Overview.

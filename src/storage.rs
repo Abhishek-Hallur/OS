@@ -29,6 +29,9 @@ fn encode(v: &Volume, d: &mut [u8]) {
     }
     d[16654] = v.large as u8;
     d[16655] = v.reduced as u8;
+    d[16656] = v.ui_scale;
+    d[16657..16659].copy_from_slice(&v.pref_w.to_le_bytes());
+    d[16659..16661].copy_from_slice(&v.pref_h.to_le_bytes());
     d[16640] = v.theme as u8;
     d[16641] = (!v.online) as u8;
     for i in 0..11 {
@@ -63,6 +66,12 @@ fn decode(d: &[u8]) -> Option<Volume> {
     }
     v.large = d[16654] != 0;
     v.reduced = d[16655] != 0;
+    v.ui_scale = d[16656];
+    if v.ui_scale > 4 {
+        return None;
+    }
+    v.pref_w = u16::from_le_bytes([d[16657], d[16658]]);
+    v.pref_h = u16::from_le_bytes([d[16659], d[16660]]);
     v.theme = d[16640] as usize;
     if v.theme > 2 {
         return None;

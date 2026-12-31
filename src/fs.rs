@@ -66,6 +66,9 @@ pub struct Volume {
     pub large: bool,
     pub reduced: bool,
     pub theme: usize,
+    pub ui_scale: u8,
+    pub pref_w: u16,
+    pub pref_h: u16,
     pub online: bool,
     pub enabled: [bool; 11],
 }
@@ -76,6 +79,9 @@ impl Volume {
             large: false,
             reduced: false,
             theme: 0,
+            ui_scale: 0,
+            pref_w: 0,
+            pref_h: 0,
             online: true,
             enabled: [true; 11],
             files: [File {

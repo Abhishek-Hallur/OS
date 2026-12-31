@@ -12,7 +12,7 @@ Status applies only to the scope written in each row. “Tested and working” d
 | Null, privileged and non-executable page rejection | Tested and working | isolation.log and diagnostic probes |
 | Anonymous user mappings, close, offset reads, size and ticks | Tested and working | SYSCALL_OK in isolation.log. Restricted ABI v1. |
 | General virtual memory and resource reclamation | Partially implemented | Bounded per-app arenas. No demand paging, memory pressure handling or general page return. |
-| Preemption and multicore dispatch | Partially implemented | PIT switch and dedicated AP worker only. No process balancing or AP scheduling fairness. |
+| Preemption and multicore dispatch | Partially implemented | Bounded 8-thread preemptive round-robin kernel scheduler (`src/sched.rs`, `SCHED_OK`, `THREAD_OK`, `AP1_THREAD_OK`, quantum=2 ticks) with affinity, exit codes, deadlock/timeout/OOM failure checks, plus dedicated AP1 worker loop. No general load balancing or ring-3 multi-CPU user scheduling yet. |
 | User sandbox and IPC | Partially implemented | Scoped command snapshots, per-CPU GDT/TSS/IST1/RSP0, per-CPU `CPU_FRAMES` and `CPU_TASK` slots, generation-checked handles, rights attenuation, close-on-exit, spinlock-protected bounded IPC channels with interruptible waits and cross-CPU `PING`/`PONG` (`IPC_OK`, `CROSS_IPC_OK`, `SYSCALL_OK`). Desktop remains privileged. |
 | Accounts, authentication, lock screen, authorization, encryption | Not implemented | No protection for real secrets. File lock is a mutable attribute. |
 | Kernel panic diagnosis and process recovery | Partially implemented | Faults logged, selected user faults terminated. Kernel faults halt. |
@@ -41,7 +41,7 @@ Status applies only to the scope written in each row. “Tested and working” d
 | Notification history, individual dismissal and search result scrolling | Implemented but untested | Needs boundary coverage |
 | Keyboard shortcuts, reduce motion and enlarged pointer | Partially implemented | Control toggles tested. No assistive API, screen reader or complete focus navigation. |
 | Additional layouts, localization, Unicode, trackpad gestures | Not implemented | US set-1 keymap and bounded ASCII documents |
-| Display modes, scaling, GPU acceleration, refresh rates and external monitors | Not implemented | Fixed 1024 by 768 software surface. No physical display claims. |
+| Display modes, scaling, GPU acceleration, refresh rates and external monitors | Partially implemented | Dynamic UEFI GOP mode enumeration (16 modes detected in QEMU), widescreen `1920x1080` rendering verified (`GOP 1920x1080 stride=1920 fmt=1 modes=16`), persistent UI scale selector (`Auto`/`100%`/`125%`/`150%`/`200%`), saved preferred resolution (`pref_w`/`pref_h`), and scrollable Settings Display panel. Live runtime mode switching, GPU acceleration, and active testing of non-1080p modes (1024x768, 1280x720, 1280x800, 1366x768, 2560x1440, 3840x2160, ultrawide) remain unverified. |
 
 ## Connectivity and devices
 

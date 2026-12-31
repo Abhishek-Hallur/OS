@@ -396,55 +396,62 @@ impl Desk {
         x: i32,
         y: i32,
         w: i32,
-        _h: i32,
+        h: i32,
         c: u32,
         sub: u32,
         accent: u32,
     ) {
         let dark = self.vol.theme == 1;
         let card = if dark { 0x1f2842 } else { 0xedf1fa };
-        g.text(x + 24, y + TITLE_H + 14, "Appearance", 2, c);
+        let top = y + TITLE_H;
+        let bot = y + h - 12;
+        let oy = y - self.set_scroll;
+        let visible = |vy: i32, vh: i32| vy >= top && vy + vh <= bot;
+
+        if visible(oy + TITLE_H + 14, 24) {
+            g.text(x + 24, oy + TITLE_H + 14, "Appearance", 2, c);
+        }
         let card_w = (w - 64) / 3;
-        for (i, label) in MODES.iter().enumerate() {
-            let a = x + 20 + (card_w + 12) * i as i32;
-            let v = y + 96;
-            let active = self.vol.theme == i;
-            g.border_rect(
-                a,
-                v,
-                card_w,
-                92,
-                14,
+        if visible(oy + 96, 92) {
+            for (i, label) in MODES.iter().enumerate() {
+                let a = x + 20 + (card_w + 12) * i as i32;
+                let v = oy + 96;
+                let active = self.vol.theme == i;
+                g.border_rect(
+                    a,
+                    v,
+                    card_w,
+                    92,
+                    14,
+                    if active { accent } else { card },
+                    if active { 34 } else { 256 },
+                    if active { accent } else { sub },
+                    if active { 140 } else { 30 },
+                );
+                g.rect(
+                    a + 14,
+                    v + 16,
+                    card_w - 28,
+                    32,
+                    8,
+                    [0x4c6ef5, 0x28294a, 0x2a8c8f][i],
+                    256,
+                );
+                g.text(
+                    a + 14,
+                    v + 58,
+                    fmt(format_args!("{}   {}", i + 1, label)).str(),
+                    0,
+                    c,
+                );
                 if active {
-                    accent
-                } else {
-                    card
-                },
-                if active { 34 } else { 256 },
-                if active { accent } else { sub },
-                if active { 140 } else { 30 },
-            );
-            g.rect(
-                a + 14,
-                v + 16,
-                card_w - 28,
-                32,
-                8,
-                [0x4c6ef5, 0x28294a, 0x2a8c8f][i],
-                256,
-            );
-            g.text(
-                a + 14,
-                v + 58,
-                fmt(format_args!("{}   {}", i + 1, label)).str(),
-                0,
-                c,
-            );
-            if active {
-                g.text(a + card_w - 62, v + 58, "Active", 0, accent);
+                    g.text(a + card_w - 62, v + 58, "Active", 0, accent);
+                }
             }
         }
-        g.text(x + 24, y + 202, "Accessibility", 1, c);
+        if visible(oy + 202, 22) {
+            g.text(x + 24, oy + 202, "Accessibility", 1, c);
+        }
         for (j, (label, on)) in [
             ("4    Reduce motion", self.vol.reduced),
             ("5    Large pointer", self.vol.large),
@@ -452,14 +459,20 @@ impl Desk {
         .iter()
         .enumerate()
         {
-            let v = y + 234 + 38 * j as i32;
-            ui::card(g, x + 20, v - 4, w - 40, 32, 9, card, 200, sub, 24);
-            g.text(x + 32, v + 2, label, 0, c);
-            let tx = x + w - 76;
-            ui::toggle(g, tx, v, 44, 22, *on, BLUE);
+            let v = oy + 234 + 38 * j as i32;
+            if visible(v - 4, 32) {
+                ui::card(g, x + 20, v - 4, w - 40, 32, 9, card, 200, sub, 24);
+                g.text(x + 32, v + 2, label, 0, c);
+                let tx = x + w - 76;
+                ui::toggle(g, tx, v, 44, 22, *on, BLUE);
+            }
         }
-        ui::divider(g, x + 24, y + 318, w - 48, sub, 48);
-        g.text(x + 24, y + 326, "System services", 1, c);
+        if visible(oy + 318, 2) {
+            ui::divider(g, x + 24, oy + 318, w - 48, sub, 48);
+        }
+        if visible(oy + 326, 22) {
+            g.text(x + 24, oy + 326, "System services", 1, c);
+        }
         for (j, (label, value)) in [
             ("Storage", self.store.status()),
             (
@@ -475,9 +488,103 @@ impl Desk {
         .iter()
         .enumerate()
         {
-            let v = y + 356 + j as i32 * 30;
-            g.text(x + 26, v, label, 0, sub);
-            g.text(x + 220, v, value, 0, c);
+            let v = oy + 356 + j as i32 * 28;
+            if visible(v, 22) {
+                g.text(x + 26, v, label, 0, sub);
+                g.text(x + 220, v, value, 0, c);
+            }
+        }
+        if visible(oy + 444, 2) {
+            ui::divider(g, x + 24, oy + 444, w - 48, sub, 48);
+        }
+        if visible(oy + 450, 20) {
+            g.text(
+                x + 24,
+                oy + 450,
+                fmt(format_args!(
+                    "Display   {}x{}   (Scale {}%)",
+                    self.w,
+                    self.h,
+                    self.effective_scale()
+                ))
+                .str(),
+                1,
+                c,
+            );
+        }
+        if visible(oy + 476, 32) {
+            let labels = ["Auto", "100%", "125%", "150%", "200%"];
+            let step = (w - 40) / 5;
+            for (k, label) in labels.iter().enumerate() {
+                let bx = x + 20 + step * k as i32;
+                let picked = self.vol.ui_scale as usize == k;
+                ui::button(
+                    g,
+                    bx,
+                    oy + 476,
+                    step - 6,
+                    30,
+                    8,
+                    label,
+                    if picked { BLUE } else { card },
+                    256,
+                    if picked { WHITE } else { c },
+                    if picked { 0x8fb4ff } else { sub },
+                    if picked { 130 } else { 30 },
+                );
+            }
+        }
+        if visible(oy + 518, 32) {
+            let count = self.mode_count.min(4) + 1;
+            let step = (w - 40) / count as i32;
+            for k in 0..count {
+                let bx = x + 20 + step * k as i32;
+                let (mw, mh) = if k == 0 {
+                    (0, 0)
+                } else {
+                    self.modes[k - 1]
+                };
+                let picked = self.vol.pref_w == mw && self.vol.pref_h == mh;
+                let txt = if k == 0 {
+                    fmt(format_args!("Auto"))
+                } else {
+                    fmt(format_args!("{}x{}", mw, mh))
+                };
+                ui::button(
+                    g,
+                    bx,
+                    oy + 518,
+                    step - 6,
+                    30,
+                    8,
+                    txt.str(),
+                    if picked { BLUE } else { card },
+                    256,
+                    if picked { WHITE } else { c },
+                    if picked { 0x8fb4ff } else { sub },
+                    if picked { 130 } else { 30 },
+                );
+            }
+        }
+        if visible(oy + 558, 20) {
+            g.text(
+                x + 24,
+                oy + 558,
+                "Resolution preference is saved and applies on restart (UEFI GOP). Up/Down scrolls.",
+                0,
+                sub,
+            );
+        }
+        // Subtle scrollbar indicator when Settings content exceeds window body height.
+        let content_h = 590;
+        let view_h = (bot - top).max(1);
+        if content_h > view_h {
+            let track_h = view_h - 16;
+            let thumb_h = (track_h * view_h / content_h).max(28);
+            let max_s = (content_h - view_h).max(1);
+            let thumb_y = top + 8 + ((track_h - thumb_h) * self.set_scroll / max_s).clamp(0, track_h - thumb_h);
+            g.rect(x + w - 10, top + 8, 4, track_h, 2, sub, 30);
+            g.rect(x + w - 10, thumb_y, 4, thumb_h, 2, accent, 165);
         }
     }
 }

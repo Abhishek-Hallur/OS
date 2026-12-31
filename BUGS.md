@@ -3,14 +3,14 @@
 | ID | Severity | Reproduction or risk | Acceptance test |
 |---|---|---|---|
 | K01 | Blocker | Window manager and most programs share supervisor privileges. An unexpected kernel fault halts the guest. | Independently crash and restart each GUI process with protected IPC. |
-| K02 | Blocker | CPU 1 handles one worker only. No general thread lifecycle or scheduler fairness. | Verify cancellation, wakeup and scheduling latency under controlled contention. |
+| K02 | Medium | Bounded kernel thread scheduler (`src/sched.rs`, 8 slots, round-robin quantum=2 ticks, affinity, deadlock/timeout/OOM tests) and AP1 execution (`AP1_THREAD_OK`) are verified. Remaining: general multi-CPU load balancing, ring-3 user thread preemption on CPU 1, and scheduling latency measurements under contention. | Verify contention fairness, wakeup latency and simultaneous ring-3 scheduling across both CPUs. |
 | K03 | Low | Per-CPU GDT/TSS/IST1/RSP0, per-CPU `CPU_FRAMES`, per-CPU `CPU_TASK` slots, spinlock-protected IPC channels and cross-CPU `PING`/`PONG` (`CROSS_IPC_OK`) are verified. Remaining: concurrent ring-3 user entry scheduled from CPU 1. | Schedule and fault-isolate two independent ring-3 processes running simultaneously on CPU 0 and CPU 1. |
 | F01 | Blocker | Fixed snapshots lack authenticated ownership, general directories and a migration protocol. | Validate torn writes and upgrades against a copy of each supported format. |
 | F02 | High | Each durable edit rewrites a 23,040-byte body and 512-byte commit sector. Device completion uses bounded polling. | Introduce event-driven completion and explicit durability boundaries without losing acknowledged edits. |
 | F03 | High | Commands recompiled with different bytes can appear removed on an older mounted volume. | Version the catalog and implement authenticated package migration. |
 | B01 | Blocker | No supported browser backend, transport or secure profile services. | Pass every gate in BROWSER.md with a real sandboxed engine. |
 | N01 | Blocker | Only local ICMP exists. | Isolated VM peer with network policy and protocol correctness tests. |
-| U01 | High | The desktop has a fixed resolution and ASCII-only text. Some wide labels and long commands can be clipped. | Fit tests on all supported surfaces and text settings. |
+| U01 | Medium | Desktop renders dynamically at native UEFI GOP resolution (verified at `1920x1080`) with scrollable Settings and UI scale selector, but remains ASCII-only and active non-1080p GOP modes (1024x768, 1366x768, 2560x1440, 3840x2160, ultrawide) plus live mode switching are not yet verified. | Test each supported mode actively in QEMU and wire pre-exitboot preference reading so saved `pref_w`/`pref_h` takes effect on restart. |
 | U02 | High | No supported shutdown sequence or suspend. | Flush and quiesce services, request VM poweroff and verify data after cold restart. |
 | T01 | High | No authorized matched Windows/Linux images, extended stress results or hardware coverage. | Same backend, profile, workloads and readiness criteria before comparative claims. |
 | T02 | High | Build identity is verified locally but no signed release infrastructure exists. | Owner-controlled signing, provenance, update verification and rollback behavior. |

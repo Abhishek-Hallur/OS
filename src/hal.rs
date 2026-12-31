@@ -49,6 +49,8 @@ struct Gop {
     blt: usize,
     mode: *mut Mode,
 }
+pub const MAX_MODES: usize = 16;
+
 pub struct Screen {
     pub fb: &'static mut [u32],
     pub stride: usize,
@@ -58,6 +60,8 @@ pub struct Screen {
     pub ram: usize,
     pub trampoline: usize,
     pub pool: Pool,
+    pub modes: [(u16, u16); MAX_MODES],
+    pub mode_count: usize,
 }
 static mut MAP: [u64; 16384] = [0; 16384];
 pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
@@ -104,6 +108,8 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         (4, usize::MAX - area)
     };
     let mut best: Option<((u8, usize), u32)> = None;
+    let mut modes = [(0u16, 0u16); MAX_MODES];
+    let mut mode_count = 0usize;
     for i in 0..mode().max {
         let mut p = core::ptr::null_mut();
         let mut len = 0;
@@ -119,6 +125,11 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
                 && stride >= mw
                 && (mw as u64) * (mh as u64) <= 3840 * 2160
             {
+                let pair = (mw as u16, mh as u16);
+                if mode_count < MAX_MODES && !modes[..mode_count].contains(&pair) {
+                    modes[mode_count] = pair;
+                    mode_count += 1;
+                }
                 let score = rank(mw, mh);
                 if best.map_or(true, |(bscore, _)| score < bscore) {
                     best = Some((score, i));
@@ -128,7 +139,9 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
     }
     if let Some((_, best_id)) = best {
         if best_id != mode().id {
-            let _ = ((*g).set)(g, best_id);
+            if ((*g).set)(g, best_id) != 0 {
+                log("GOP_SET_FALLBACK\n");
+            }
         }
     }
     let width = info(1);
@@ -145,6 +158,12 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
     log_usize(width);
     log("x");
     log_usize(height);
+    log(" stride=");
+    log_usize(stride);
+    log(" fmt=");
+    log_usize(info(3));
+    log(" modes=");
+    log_usize(mode_count);
     log("\n");
     let mut s = Screen {
         fb: core::slice::from_raw_parts_mut(mode().base as *mut u32, mode().len / 4),
@@ -155,6 +174,8 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         ram: 0,
         trampoline: 0,
         pool: Pool { base: 0, pages: 0 },
+        modes,
+        mode_count,
     };
     let (mut key, mut step, mut ver) = (0, 0, 0);
     let map = (&raw mut MAP).cast::<u64>();
