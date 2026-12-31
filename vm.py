@@ -93,6 +93,9 @@ try:
                     send('sendkey '+key+' 35')
                     time.sleep(.2)
                 time.sleep(.35)
+    if 'panels' in sys.argv:
+        import panel_test
+        panel_test.test(send)
     if 'test' in sys.argv:
         import checks
         checks.regression(send,wait)
@@ -106,6 +109,7 @@ finally:
             p.kill()
             p.wait()
     print(log.read_text())
+
 
 
 

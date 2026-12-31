@@ -1,3 +1,5 @@
+mod files;
+mod panels;
 use crate::{fs::*, gfx::*, hal::*};
 use core::fmt::Write;
 const APPS: [&str; 11] = [
@@ -33,7 +35,9 @@ pub struct Desk {
     query: Text<24>,
     cmd: Text<48>,
     output: Text<512>,
-    notice: Text<64>,
+    panel: u8,
+    choice: usize,
+    notice: panels::Inbox,
 
     packages: bool,
     playing: bool,
@@ -75,7 +79,9 @@ impl Desk {
             query: Text::empty(),
             cmd: Text::empty(),
             output: Text::empty(),
-            notice: Text::empty(),
+            notice: panels::Inbox::new(),
+            panel: 0,
+            choice: 0,
 
             packages: true,
             playing: false,
@@ -94,6 +100,9 @@ impl Desk {
             s.sel = i
         }
         s
+    }
+    pub fn large(&self) -> bool {
+        self.vol.large
     }
     pub fn save(&mut self) {
         if !self.store.sync(&self.vol) {
@@ -141,7 +150,7 @@ impl Desk {
         if w.desk == 2 {
             w.x = 108 + (i as i32 * 53) % 255;
             w.y = 85 + (i as i32 * 37) % 142;
-            self.anim = ticks() + 9
+            self.anim = if self.vol.reduced { 0 } else { ticks() + 9 }
         }
         w.desk = self.space;
         log(APPS[i]);
@@ -156,6 +165,7 @@ impl Desk {
         }
     }
     pub fn move_to(&mut self, x: i32, y: i32) {
+        self.anim = 0;
         let i = self.top();
         if i < 11 {
             let w = &mut self.windows[i];
@@ -194,6 +204,16 @@ impl Desk {
                 let f = &self.vol.files[i - 11];
                 if f.trash || f.name.len == 0 {
                     return false;
+                }
+                let q = self.query.str();
+                if !q.is_empty()
+                    && f.data
+                        .str()
+                        .as_bytes()
+                        .windows(q.len())
+                        .any(|a| a.eq_ignore_ascii_case(q.as_bytes()))
+                {
+                    return true;
                 }
                 f.name.str()
             };
@@ -245,6 +265,10 @@ impl Desk {
                 }
                 self.mode = 0;
                 log("FILE\n")
+            } else {
+                self.notice
+                    .set("Choose a unique name without empty path parts.");
+                self.raise(7)
             }
             return;
         }
@@ -353,6 +377,32 @@ impl Desk {
         log("SHELL\n")
     }
     pub fn key(&mut self, c: u8) {
+        match c {
+            11 => {
+                self.panel(2);
+                return;
+            }
+            15 => {
+                self.panel(3);
+                return;
+            }
+            7 => {
+                self.panel(1);
+                return;
+            }
+            _ => {}
+        }
+        if self.panel != 0 {
+            if (49..=57).contains(&c) {
+                self.action((c - 49) as usize);
+                return;
+            }
+            self.panel = 0;
+            if c < 128 {
+                return;
+            }
+        }
+
         let i = self.top();
         match c {
             128..=137 => self.raise((c - 128) as usize),
@@ -361,6 +411,7 @@ impl Desk {
                 log("DESK\n")
             }
             139 => {
+                self.choice = 0;
                 self.query.len = 0;
                 self.raise(10)
             }
@@ -411,7 +462,12 @@ impl Desk {
                     }
                 }
                 3 => {
-                    if (49..=51).contains(&c) {
+                    if c == 52 {
+                        self.vol.reduced = !self.vol.reduced;
+                        self.anim = 0
+                    } else if c == 53 {
+                        self.vol.large = !self.vol.large
+                    } else if (49..=51).contains(&c) {
                         self.vol.theme = (c - 49) as usize;
                         log("THEME\n")
                     }
@@ -421,7 +477,13 @@ impl Desk {
                     49 | 50 if self.packages => self.package((c - 49) as usize),
                     _ => {}
                 },
-                7 => self.notice.len = 0,
+                7 => {
+                    if c == 32 {
+                        self.notice.clear()
+                    } else if c == 13 {
+                        self.notice.remove(0)
+                    }
+                }
                 8 => {
                     if let Some(m) = self.media() {
                         match c {
@@ -442,13 +504,18 @@ impl Desk {
                         crate::net::submit();
                     }
                 }
-                10 => {
-                    if c == 13 {
-                        self.launch(0)
-                    } else {
+                10 => match c {
+                    13 => self.launch(self.choice),
+                    142 => self.choice = self.choice.saturating_sub(1),
+                    143 => {
+                        let count = self.matches().count();
+                        self.choice = (self.choice + 1).min(count.saturating_sub(1))
+                    }
+                    _ => {
+                        self.choice = 0;
                         self.query.edit(c)
                     }
-                }
+                },
                 _ => {}
             },
         }
@@ -471,12 +538,11 @@ impl Desk {
     pub fn click(&mut self, x: i32, y: i32) {
         log("CLICK\n");
         if y < 38 {
-            match x {
-                15..=200 => self.key(138),
-                760..=875 => self.key(139),
-                890..=946 => self.raise(7),
-                _ => {}
-            }
+            self.header_click(x);
+            return;
+        }
+        if self.panel != 0 {
+            self.panel_click(x, y);
             return;
         }
         if (683..742).contains(&y) && (192..830).contains(&x) {
@@ -492,11 +558,11 @@ impl Desk {
             }
             self.raise(i);
             if b < 51 {
-                if a < 34 {
+                if (12..34).contains(&a) {
                     self.close(i)
-                } else if a < 55 {
+                } else if (34..55).contains(&a) {
                     self.snap(1)
-                } else if a < 78 {
+                } else if (55..78).contains(&a) {
                     self.snap(2)
                 } else {
                     self.drag = Some((a, b))
@@ -504,28 +570,9 @@ impl Desk {
             } else {
                 let row = ((b - 94).max(0) / 35) as usize;
                 match i {
-                    0 if self.mode != 0 => {}
-                    0 if b < 94 && a < 120 => self.key(b't'),
-                    0 if b < 94 && a < 235 && !self.trash => self.key(b'n'),
-                    0 if b < 94 => {}
-                    0 if b < 374 => {
-                        let j = self
-                            .vol
-                            .files
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, f)| f.name.len > 0 && f.trash == self.trash)
-                            .nth(row)
-                            .map(|(j, _)| j);
-                        if let Some(j) = j {
-                            if self.sel == j {
-                                self.key(13)
-                            } else {
-                                self.sel = j
-                            }
-                        }
-                    }
+                    0 => self.file_click(a, b, w.w),
                     3 if b >= 94 && row < 3 => self.key(49 + row as u8),
+                    3 if (230..=281).contains(&b) => self.key(if b < 265 { 52 } else { 53 }),
                     4 if b >= 94 && row < 10 => {
                         if a > w.w - 98 {
                             self.close(row)
@@ -545,10 +592,10 @@ impl Desk {
                             self.close(row)
                         }
                     }
-                    7 => self.notice.len = 0,
+                    7 if b >= 98 => self.notice.remove(((b - 98) / 55) as usize),
                     8 => self.key(32),
                     9 => self.key(if b < 165 { 32 } else { 13 }),
-                    10 if b >= 94 && row < 9 => self.launch(row),
+                    10 if b >= 94 && row < 9 => self.launch(self.choice.saturating_sub(8) + row),
                     _ => {}
                 }
             }
@@ -601,25 +648,7 @@ impl Desk {
         let t = ticks();
         self.frames += 1;
         g.wall(self.vol.theme);
-        g.rect(0, 0, 1024, 38, 0, 0x0c142d, 145);
-        for j in 0..3 {
-            g.rect(22 + j * 6, 17 - j * 4, 4, 10 + j * 4, 2, WHITE, 256)
-        }
-        g.text(51, 7, "Luma", 1, WHITE);
-        g.text(
-            124,
-            9,
-            if self.space == 0 {
-                "Desk 01"
-            } else {
-                "Desk 02"
-            },
-            0,
-            WHITE,
-        );
-        g.text(771, 9, "Search   F12", 0, WHITE);
-        g.text(900, 9, "Alerts", 0, WHITE);
-        self.clock(g);
+        self.chrome(g);
         for i in self.order {
             let win = self.windows[i];
             if win.desk != self.space {
@@ -671,97 +700,7 @@ impl Desk {
             let b = y + 62;
             let row = |j: usize| y + 101 + j as i32 * 35;
             match i {
-                0 => {
-                    g.text(
-                        a,
-                        b,
-                        if self.trash { "< Home" } else { "Trash   T" },
-                        0,
-                        accent,
-                    );
-                    if !self.trash {
-                        g.text(a + 110, b, "+ New file", 0, accent);
-                    }
-                    g.text(x + w - 128, b, self.store.status(), 0, sub);
-                    for (k, (j, f)) in self
-                        .vol
-                        .files
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| f.name.len > 0 && f.trash == self.trash)
-                        .enumerate()
-                    {
-                        let v = row(k);
-                        if j == self.sel {
-                            g.rect(x + 13, v - 7, w - 26, 34, 8, accent, 35)
-                        }
-                        g.rect(
-                            a,
-                            v + 1,
-                            14,
-                            18,
-                            3,
-                            ACC[if j % 2 == 0 { 0 } else { 3 }],
-                            256,
-                        );
-                        for l in 0..3 {
-                            g.rect(a + 3, v + 5 + l * 4, 8, 1, 0, WHITE, 200)
-                        }
-                        g.text(a + 29, v, f.name.str(), 0, c);
-                        g.text(
-                            x + w - 220,
-                            v,
-                            if f.locked {
-                                "Read only"
-                            } else if f.compressed {
-                                "Compressed"
-                            } else if f.name.str().ends_with(".md") {
-                                "Markdown"
-                            } else {
-                                "Plain text"
-                            },
-                            0,
-                            sub,
-                        );
-                        g.text(
-                            x + w - 100,
-                            v,
-                            fmt(format_args!(
-                                "{} B",
-                                if f.compressed {
-                                    crate::codec::pack(f.data.str().as_bytes(), &mut [0; 2048])
-                                } else {
-                                    f.data.len
-                                }
-                            ))
-                            .str(),
-                            0,
-                            sub,
-                        );
-                    }
-                    g.rect(a, y + 378, w - 50, 1, 0, sub, 44);
-                    if self.mode == 0 {
-                        g.text(
-                            a,
-                            y + 399,
-                            if self.trash {
-                                "Enter   Restore      Del   Erase"
-                            } else {
-                                "R  Move    D  Copy    C  Pack    P  Lock    Del  Trash"
-                            },
-                            0,
-                            sub,
-                        );
-                    } else {
-                        g.text(
-                            a,
-                            y + 399,
-                            fmt(format_args!("Unique name   /   {}_", self.name.str())).str(),
-                            0,
-                            accent,
-                        );
-                    }
-                }
+                0 => self.file_paint(g, x, y, w, c, sub, accent),
                 1 | 2 => {
                     let f = &self.vol.files[self.doc];
                     let (s, pos) = if i == 1 {
@@ -850,27 +789,7 @@ impl Desk {
                         );
                     }
                 }
-                3 => {
-                    g.text(a, b, "Appearance", 1, c);
-                    for (j, label) in ["01    Alpine dusk", "02    Midnight", "03    Lagoon"]
-                        .iter()
-                        .enumerate()
-                    {
-                        g.rect(
-                            a,
-                            row(j) - 2,
-                            32,
-                            23,
-                            6,
-                            [0xe48b94, 0x383c68, 0x329a9d][j],
-                            256,
-                        );
-                        g.text(a + 50, row(j), label, 0, c);
-                        if self.vol.theme == j {
-                            g.text(x + w - 105, row(j), "Active", 0, accent);
-                        }
-                    }
-                }
+                3 => self.settings(g, x, y, w, c, sub, accent),
                 5 if self.packages => {
                     g.text(
                         a,
@@ -974,20 +893,7 @@ impl Desk {
                         g.text(a, row(j), s.str(), 1, c);
                     }
                 }
-                7 => {
-                    g.text(a, b, "Click to dismiss", 0, sub);
-                    g.text(
-                        a,
-                        row(0),
-                        if self.notice.len == 0 {
-                            "All clear"
-                        } else {
-                            self.notice.str()
-                        },
-                        0,
-                        c,
-                    );
-                }
+                7 => self.notice.paint(g, x, y, w, c, sub),
                 8 => {
                     if let Some(m) = self.media() {
                         g.text(a, b, self.vol.files[self.doc].name.str(), 1, c);
@@ -1063,7 +969,15 @@ impl Desk {
                         1,
                         accent,
                     );
-                    for (j, n) in self.matches().take(9).enumerate() {
+                    for (j, n) in self
+                        .matches()
+                        .skip(self.choice.saturating_sub(8))
+                        .take(9)
+                        .enumerate()
+                    {
+                        if j == self.choice.min(8) {
+                            g.rect(x + 15, row(j) - 6, w - 30, 33, 10, accent, 36)
+                        }
                         g.text(
                             a,
                             row(j),
@@ -1097,10 +1011,19 @@ impl Desk {
                     WHITE,
                 );
             }
-            g.icon(x, if self.hovered == i { 683 } else { 688 }, i);
+            g.icon(
+                x,
+                if self.hovered == i && !self.vol.reduced {
+                    683
+                } else {
+                    688
+                },
+                i,
+            );
             if self.windows[i].desk == self.space {
                 g.rect(x + 20, 739, 6, 6, 3, WHITE, 256)
             }
         }
+        self.draw_panel(g);
     }
 }

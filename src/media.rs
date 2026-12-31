@@ -58,7 +58,10 @@ impl Bitmaps {
         self.count as u64
     }
     pub fn draw(&self, g: &mut Canvas, x: i32, y: i32, n: u64) {
-        let zoom = (432 / self.width).min(240 / self.height) as i32;
+        self.paint(g, x, y, n, 432, 240)
+    }
+    pub fn paint(&self, g: &mut Canvas, x: i32, y: i32, n: u64, max_w: usize, max_h: usize) {
+        let zoom = (max_w / self.width).min(max_h / self.height) as i32;
         let x = x - self.width as i32 * zoom / 2;
         let y = y - self.height as i32 * zoom / 2;
         let first = (n % self.frames()) as usize * self.width * self.height;

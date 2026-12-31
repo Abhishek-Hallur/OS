@@ -99,17 +99,18 @@ impl Canvas {
         }
     }
 }
-pub fn pointer(s: &mut Screen, x: i32, y: i32) {
-    for j in 0..20 {
+pub fn pointer(s: &mut Screen, x: i32, y: i32, large: bool) {
+    let scale = if large { 2 } else { 1 };
+    for j in 0..20 * scale {
         for i in 0..=j / 2 {
             let (u, v) = (x + i, y + j);
-            if u < 1024 && v < 768 && j + i < 21 {
-                s.fb[(v as usize) * s.stride + u as usize] = if i == 0 || i == j / 2 || j + i == 20
-                {
-                    0x121226
-                } else {
-                    WHITE
-                }
+            if u < 1024 && v < 768 && j + i < 21 * scale {
+                s.fb[(v as usize) * s.stride + u as usize] =
+                    if i < scale || i + scale > j / 2 || j + i >= 20 * scale {
+                        0x121226
+                    } else {
+                        WHITE
+                    }
             }
         }
     }

@@ -27,6 +27,8 @@ fn encode(v: &Volume, d: &mut [u8]) {
             d[start..start + bin.len()].copy_from_slice(bin);
         }
     }
+    d[16654] = v.large as u8;
+    d[16655] = v.reduced as u8;
     d[16640] = v.theme as u8;
     d[16641] = (!v.online) as u8;
     for i in 0..11 {
@@ -59,6 +61,8 @@ fn decode(d: &[u8]) -> Option<Volume> {
         // Only exact copies from this release may be linked into the registry.
         v.installed[i] = &d[start..start + bin.len()] == *bin;
     }
+    v.large = d[16654] != 0;
+    v.reduced = d[16655] != 0;
     v.theme = d[16640] as usize;
     if v.theme > 2 {
         return None;

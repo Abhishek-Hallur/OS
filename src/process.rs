@@ -97,7 +97,7 @@ unsafe fn load(pool: &mut Pool, image: &[u8]) -> Option<Process> {
     }
     let io = pool.alloc(10)?;
     // Only the legacy calculator consumes directly mapped argument bytes.
-    if core::ptr::eq(image, CALC) {
+    if image == CALC {
         map(pt, 256, io as u64 | 5 | NX);
     }
     map(pt, 257, (io + 4096) as u64 | 7 | NX);

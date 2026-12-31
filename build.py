@@ -24,7 +24,7 @@ import art,seed
 seed.generate()
 from PIL import Image,ImageFont,ImageDraw
 with (out/'font').open('wb') as f:
-    for size,weight in [(14,580),(17,700)]:
+    for size,weight in [(14,580),(17,700),(23,730)]:
         font=ImageFont.truetype('assets/Manrope.ttf',size)
         font.set_variation_by_axes([weight])
         for c in map(chr,range(32,127)):

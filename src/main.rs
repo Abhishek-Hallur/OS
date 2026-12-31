@@ -115,10 +115,10 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
                 first = false
             }
         } else if (x, y) != (io.x, io.y) {
-            canvas.show(&mut screen, x, y, 12, 21)
+            canvas.show(&mut screen, x, y, 24, 42)
         }
         if clock || dirty || (x, y) != (io.x, io.y) {
-            gfx::pointer(&mut screen, io.x, io.y)
+            gfx::pointer(&mut screen, io.x, io.y, ui.large())
         }
         if key {
             log("PRESENT\n")
