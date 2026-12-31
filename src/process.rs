@@ -170,6 +170,39 @@ extern "C" {
     pub fn invalid_instruction();
     pub fn protection_fault();
 }
+#[derive(Clone, Copy)]
+struct AppHealth {
+    runs: u32,
+    crashes: u32,
+    last_fault: u8,
+}
+static mut HEALTH: [AppHealth; 2] = [AppHealth {
+    runs: 0,
+    crashes: 0,
+    last_fault: 0,
+}; 2];
+
+pub fn health(id: usize) -> (u32, u32, u8) {
+    if id >= 2 {
+        return (0, 0, 0);
+    }
+    unsafe {
+        let h = HEALTH[id];
+        (h.runs, h.crashes, h.last_fault)
+    }
+}
+
+pub fn fault_label(code: u8) -> &'static str {
+    match code {
+        0 => "ok",
+        2 => "invalid instruction",
+        3 => "protection fault",
+        4 => "memory fault",
+        5 => "timeout",
+        _ => "stopped",
+    }
+}
+
 pub fn run(id: usize, s: &str) -> Text<96> {
     let mut result = Text::empty();
     let Some(p) = (unsafe { APPS[id] }) else {
@@ -191,10 +224,13 @@ pub fn run(id: usize, s: &str) -> Text<96> {
             result.set("Runner busy");
             return result;
         }
+        HEALTH[id].runs = HEALTH[id].runs.saturating_add(1);
         let n = enter_user(p.root, p.entry, BASE + 0x200000 - 40, id);
         crate::services::finish(id);
-        if n <= 96 {
+        let code = n as isize;
+        if code >= 0 && n <= 96 {
             if let Ok(value) = core::str::from_utf8(&buf[4096..4096 + n]) {
+                HEALTH[id].last_fault = 0;
                 result.set(value);
                 log(if cfg!(user_probe) && s == "abc" && id == 0 {
                     "PROBE_EXIT\n"
@@ -206,8 +242,24 @@ pub fn run(id: usize, s: &str) -> Text<96> {
                 return result;
             }
         }
+        buf.fill(0);
+        let fault = match code {
+            -2 => 2,
+            -3 => 3,
+            -4 => 4,
+            -5 => 5,
+            _ => 1,
+        };
+        HEALTH[id].crashes = HEALTH[id].crashes.saturating_add(1);
+        HEALTH[id].last_fault = fault;
         log("APP_STOP\n");
-        result.set("Process stopped");
+        result.set(match fault {
+            2 => "Stopped: invalid instruction. Re-run or check app.",
+            3 => "Stopped: protection fault. Re-run or check app.",
+            4 => "Stopped: memory fault. Re-run or check app.",
+            5 => "Stopped: timed out. Try a simpler input.",
+            _ => "Process stopped",
+        });
     }
     result
 }
@@ -320,11 +372,22 @@ global_asm!(
     "invalid_instruction:",
     "test byte ptr [rsp+8],3",
     "jz fault",
-    "jmp user_abort",
+    "mov rax,-2",
+    "jmp user_resume",
     ".global protection_fault",
     "protection_fault:",
     "test byte ptr [rsp+16],3",
     "jz fault",
+    "mov rax,-3",
+    "jmp user_resume",
+    ".global user_pf_abort",
+    "user_pf_abort:",
+    "mov rax,-4",
+    "jmp user_resume",
+    ".global user_timeout_abort",
+    "user_timeout_abort:",
+    "mov rax,-5",
+    "jmp user_resume",
     ".global user_abort",
     "user_abort:",
     "mov rax,-1",
@@ -374,10 +437,14 @@ pub unsafe fn probe() {
     log("SYSCALL_OK\n");
     assert!(set(0, false) && set(0, true));
     // Nonpresent page, supervisor-only kernel page and non-executable input.
+    let before = health(0).1;
     for ip in [0usize, 0x200000, BASE + 0x100000] {
         APPS[0].as_mut().unwrap().entry = ip;
-        assert!(run(0, "").str() == "Process stopped");
+        let msg = run(0, "");
+        assert!(msg.str().starts_with("Stopped: memory fault"));
+        assert!(health(0).2 == 4);
     }
+    assert!(health(0).1 == before + 3);
     APPS[0].as_mut().unwrap().entry = saved;
     log("FAULTS_CONTAINED\n");
 }

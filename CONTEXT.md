@@ -48,6 +48,12 @@ Reviewed these free references at checkpoint `766a43a`. Start with [Writing an O
 
 ## Last verified checkpoint
 
+### Verified Reliability Item 1 — crash safety & fault classification (local, unpushed)
+- `src/process.rs`, `src/segments.rs`, `src/task.rs`: Added distinct ring-3 abort codes (`-2` invalid instruction/divide, `-3` `#GP` protection fault, `-4` `#PF` memory fault via `user_pf_abort`, `-5` timer budget timeout via `user_timeout_abort`), per-app `AppHealth { runs, crashes, last_fault }` tracking, automatic IO buffer wipe on crash, and plain-English recovery messages.
+- `src/desk.rs`: Terminal `calc`/`wc` crashes now push a plain-English notification to Alerts without closing or crashing the desktop; `Monitor` displays live user-process `runs/crashes (last_fault)` telemetry.
+- Verified in QEMU (exit 0): `build.py` (`EFI 1267200 ISO 8437760`), `verify.py` (`f164b1546d55769811bf4bb2877c79f2eccb835352a833a6fa8b8a6121140744`), `isolation` (`SCHED_OK`, `IPC_OK`, `THREAD_OK`, 32× `PROBE_EXIT`, `SYSCALL_OK`, 3× `APP_STOP` asserting exact `last_fault == 4` and `crashes == before + 3`, `FAULTS_CONTAINED`, `CALC_EXIT`, `WORDS_EXIT`, `USER_OK`), `small test` (96 MiB), and `smp test` (2 vCPUs).
+- **Still untested / not yet isolated:** Built-in desktop GUI apps (Files, Writer, Terminal, Settings, etc.) still run in kernel mode; moving all GUI apps into ring-3 user processes requires the user-mode window/compositor IPC protocol. Only `calc`, `wc`, and `probe` currently run at CPL 3.
+
 ### Verified Display & Multi-Resolution Matrix (local, unpushed)
 - `src/hal.rs`: Enumerates up to 16 unique valid UEFI GOP modes (`fmt < 2`, `stride >= width`, `<= 3840x2160`), supports `LUMA_MODE=<w>x<h>` selection for multi-resolution testing with safe fallback (`GOP_SET_FALLBACK`), and logs `GOP <w>x<h> stride=<s> fmt=<f> modes=<n>` plus `MODES:`.
 - `src/fs.rs`, `src/storage.rs`: Added backward-compatible persistent fields `ui_scale` (`0=Auto`, `1=100%`, `2=125%`, `3=150%`, `4=200%`), `pref_w`, and `pref_h` in reserved snapshot bytes `16656..16661`.

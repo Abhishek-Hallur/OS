@@ -63,7 +63,7 @@ global_asm!(
     "pop rdx",
     "pop rcx",
     "pop rbx",
-    "jz user_abort",
+    "jz user_timeout_abort",
     "2:",
     "mov eax,1",
     "jmp dispatch",

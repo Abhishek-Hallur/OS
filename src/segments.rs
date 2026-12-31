@@ -42,7 +42,7 @@ global_asm!(
     ".global page_fault",
     "page_fault:",
     "test byte ptr [rsp+16],3",
-    "jnz user_abort",
+    "jnz user_pf_abort",
     "cld",
     "mov rcx,rsp",
     "mov rdx,cr2",
