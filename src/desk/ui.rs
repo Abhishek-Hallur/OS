@@ -32,9 +32,11 @@ pub(super) fn badge(
     stroke: u32,
     stroke_a: u32,
 ) -> i32 {
-    let bw = Canvas::text_width(label, 0) + 16;
+    let sc = g.scale_pct.max(100) as i32;
+    let bw = Canvas::text_width_scaled(label, 0, g.scale_pct) + 16;
+    let th = 17 * sc / 100;
     g.border_rect(x, y, bw, h, 7, bg, bg_a, stroke, stroke_a);
-    g.text(x + 8, y + (h - 17).max(0) / 2, label, 0, fg);
+    g.text(x + 8, y + (h - th).max(0) / 2, label, 0, fg);
     bw
 }
 
@@ -52,9 +54,11 @@ pub(super) fn button(
     stroke: u32,
     stroke_a: u32,
 ) {
+    let sc = g.scale_pct.max(100) as i32;
+    let th = 18 * sc / 100;
     g.border_rect(x, y, w, h, r, fill, fill_a, stroke, stroke_a);
-    let tw = Canvas::text_width(label, 0);
-    g.text(x + (w - tw) / 2, y + (h - 18).max(0) / 2, label, 0, fg);
+    let tw = Canvas::text_width_scaled(label, 0, g.scale_pct);
+    g.text(x + (w - tw) / 2, y + (h - th).max(0) / 2, label, 0, fg);
 }
 
 pub(super) fn toggle(g: &mut Canvas, x: i32, y: i32, w: i32, h: i32, on: bool, on_color: u32) {

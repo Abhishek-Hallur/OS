@@ -85,42 +85,49 @@ impl Desk {
         })
     }
     pub(super) fn chrome(&self, g: &mut Canvas) {
-        g.glass(0, 0, self.w, BAR_H, 0, 0x0f1526, 196);
-        // Active pill highlight for open panels
-        if self.panel == 1 {
-            g.border_rect(8, 5, 96, 28, 9, WHITE, 30, WHITE, 38);
-        } else if self.panel == 3 {
-            g.border_rect(198, 5, 96, 28, 9, WHITE, 30, WHITE, 38);
-        }
-        // Luma brand glyph
+        let sc = g.scale_pct.max(100);
+        let bar_h = self.sc(BAR_H).min(76);
+        g.glass(0, 0, self.w, bar_h, 0, 0x0f1526, 196);
+        let mut lx = self.sc(18);
         for j in 0..3 {
-            g.rect(20 + j * 6, 17 - j * 4, 4, 10 + j * 4, 2, 0x9ec0ff, 256)
+            let bw = self.sc(4).max(3);
+            let bh = self.sc(10 + j * 4);
+            let by = (bar_h - self.sc(18)) / 2 + self.sc(8 - j * 4);
+            g.rect(lx + j * self.sc(6), by, bw, bh, 2, 0x9ec0ff, 256);
         }
-        g.text(46, 6, "Luma", 1, WHITE);
-        g.border_rect(112, 6, 78, 26, 8, WHITE, 16, WHITE, 22);
-        g.text(
-            124,
-            9,
-            if self.space == 0 {
-                "Desk 01"
-            } else {
-                "Desk 02"
-            },
-            0,
-            WHITE,
-        );
-        g.text(210, 9, "Overview", 0, WHITE);
+        lx += self.sc(24);
+        lx = g.text(lx, (bar_h - self.sc(24)) / 2, "Luma", 1, WHITE) + self.sc(16);
+        let desk_label = if self.space == 0 { "Desk 01" } else { "Desk 02" };
+        let desk_w = Canvas::text_width_scaled(desk_label, 0, sc) + self.sc(24);
+        let pill_h = self.sc(26).min(bar_h - 6);
+        let pill_y = (bar_h - pill_h) / 2;
+        g.border_rect(lx, pill_y, desk_w, pill_h, 8, WHITE, 16, WHITE, 22);
+        g.text(lx + self.sc(12), pill_y + (pill_h - self.sc(18)) / 2, desk_label, 0, WHITE);
+        lx += desk_w + self.sc(18);
+        g.text(lx, (bar_h - self.sc(18)) / 2, "Overview", 0, WHITE);
 
-        let (search_x, ctrl_x, alerts_x) = self.header_right_positions();
-        if self.panel == 2 {
-            g.border_rect(ctrl_x - 8, 5, 80, 28, 9, WHITE, 30, WHITE, 38);
-        }
-        g.text(search_x, 9, "Search  F12", 0, 0xdbe5fa);
-        g.text(ctrl_x, 9, "Controls", 0, WHITE);
-        g.text(alerts_x, 9, "Alerts", 0, WHITE);
+        let (clk_x, _, _, _) = self.clock_rect();
+        let mut rx = clk_x - self.sc(16);
+        let alerts_lbl = "Alerts";
+        let alerts_w = Canvas::text_width_scaled(alerts_lbl, 0, sc);
+        rx -= alerts_w + self.sc(14);
+        g.text(rx, (bar_h - self.sc(18)) / 2, alerts_lbl, 0, WHITE);
         if self.notice.len != 0 {
-            g.rect(alerts_x + 48, 12, 7, 7, 3, 0x62e6c8, 256)
+            g.rect(rx + alerts_w + 4, (bar_h - self.sc(12)) / 2, 7, 7, 3, 0x62e6c8, 256);
         }
+        rx -= self.sc(20);
+        let ctrl_lbl = "Controls";
+        let ctrl_w = Canvas::text_width_scaled(ctrl_lbl, 0, sc);
+        rx -= ctrl_w;
+        if self.panel == 2 {
+            g.border_rect(rx - 8, pill_y, ctrl_w + 16, pill_h, 9, WHITE, 30, WHITE, 38);
+        }
+        g.text(rx, (bar_h - self.sc(18)) / 2, ctrl_lbl, 0, WHITE);
+        rx -= self.sc(22);
+        let search_lbl = "Search  F12";
+        let search_w = Canvas::text_width_scaled(search_lbl, 0, sc);
+        rx -= search_w;
+        g.text(rx, (bar_h - self.sc(18)) / 2, search_lbl, 0, 0xdbe5fa);
         self.clock(g)
     }
     pub(super) fn header_click(&mut self, x: i32) {
@@ -406,13 +413,14 @@ impl Desk {
         let top = y + TITLE_H;
         let bot = y + h - 12;
         let oy = y - self.set_scroll;
+        let s = |v: i32| self.sc(v);
         let visible = |vy: i32, vh: i32| vy >= top && vy + vh <= bot;
 
-        if visible(oy + TITLE_H + 14, 24) {
+        if visible(oy + TITLE_H + 14, s(24)) {
             g.text(x + 24, oy + TITLE_H + 14, "Appearance", 2, c);
         }
         let card_w = (w - 64) / 3;
-        if visible(oy + 96, 92) {
+        if visible(oy + 96, s(92)) {
             for (i, label) in MODES.iter().enumerate() {
                 let a = x + 20 + (card_w + 12) * i as i32;
                 let v = oy + 96;
@@ -421,7 +429,7 @@ impl Desk {
                     a,
                     v,
                     card_w,
-                    92,
+                    s(92),
                     14,
                     if active { accent } else { card },
                     if active { 34 } else { 256 },
@@ -432,25 +440,26 @@ impl Desk {
                     a + 14,
                     v + 16,
                     card_w - 28,
-                    32,
+                    s(32),
                     8,
                     [0x4c6ef5, 0x28294a, 0x2a8c8f][i],
                     256,
                 );
                 g.text(
                     a + 14,
-                    v + 58,
+                    v + s(58),
                     fmt(format_args!("{}   {}", i + 1, label)).str(),
                     0,
                     c,
                 );
                 if active {
-                    g.text(a + card_w - 62, v + 58, "Active", 0, accent);
+                    g.text(a + card_w - s(62), v + s(58), "Active", 0, accent);
                 }
             }
         }
-        if visible(oy + 202, 22) {
-            g.text(x + 24, oy + 202, "Accessibility", 1, c);
+        let ay = oy + 96 + s(106);
+        if visible(ay, s(22)) {
+            g.text(x + 24, ay, "Accessibility", 1, c);
         }
         for (j, (label, on)) in [
             ("4    Reduce motion", self.vol.reduced),
@@ -459,20 +468,22 @@ impl Desk {
         .iter()
         .enumerate()
         {
-            let v = oy + 234 + 38 * j as i32;
-            if visible(v - 4, 32) {
-                ui::card(g, x + 20, v - 4, w - 40, 32, 9, card, 200, sub, 24);
-                g.text(x + 32, v + 2, label, 0, c);
-                let tx = x + w - 76;
-                ui::toggle(g, tx, v, 44, 22, *on, BLUE);
+            let v = ay + s(32) + s(38) * j as i32;
+            if visible(v - 4, s(32)) {
+                ui::card(g, x + 20, v - 4, w - 40, s(32), 9, card, 200, sub, 24);
+                g.text(x + 32, v + s(2), label, 0, c);
+                let tx = x + w - s(76);
+                ui::toggle(g, tx, v, s(44), s(22), *on, BLUE);
             }
         }
-        if visible(oy + 318, 2) {
-            ui::divider(g, x + 24, oy + 318, w - 48, sub, 48);
+        let sy = ay + s(116);
+        if visible(sy, 2) {
+            ui::divider(g, x + 24, sy, w - 48, sub, 48);
         }
-        if visible(oy + 326, 22) {
-            g.text(x + 24, oy + 326, "System services", 1, c);
+        if visible(sy + s(10), s(22)) {
+            g.text(x + 24, sy + s(10), "System services", 1, c);
         }
+        let val_x = x + s(240).min(w / 2);
         for (j, (label, value)) in [
             ("Storage", self.store.status()),
             (
@@ -488,19 +499,20 @@ impl Desk {
         .iter()
         .enumerate()
         {
-            let v = oy + 356 + j as i32 * 28;
-            if visible(v, 22) {
+            let v = sy + s(40) + j as i32 * s(30);
+            if visible(v, s(22)) {
                 g.text(x + 26, v, label, 0, sub);
-                g.text(x + 220, v, value, 0, c);
+                g.text(val_x, v, value, 0, c);
             }
         }
-        if visible(oy + 444, 2) {
-            ui::divider(g, x + 24, oy + 444, w - 48, sub, 48);
+        let dy = sy + s(134);
+        if visible(dy, 2) {
+            ui::divider(g, x + 24, dy, w - 48, sub, 48);
         }
-        if visible(oy + 450, 20) {
+        if visible(dy + s(10), s(24)) {
             g.text(
                 x + 24,
-                oy + 450,
+                dy + s(10),
                 fmt(format_args!(
                     "Display   {}x{}   (Scale {}%)",
                     self.w,
@@ -512,7 +524,9 @@ impl Desk {
                 c,
             );
         }
-        if visible(oy + 476, 32) {
+        let bh = s(32);
+        let r1 = dy + s(42);
+        if visible(r1, bh) {
             let labels = ["Auto", "100%", "125%", "150%", "200%"];
             let step = (w - 40) / 5;
             for (k, label) in labels.iter().enumerate() {
@@ -521,9 +535,9 @@ impl Desk {
                 ui::button(
                     g,
                     bx,
-                    oy + 476,
+                    r1,
                     step - 6,
-                    30,
+                    bh,
                     8,
                     label,
                     if picked { BLUE } else { card },
@@ -534,16 +548,13 @@ impl Desk {
                 );
             }
         }
-        if visible(oy + 518, 32) {
+        let r2 = r1 + bh + s(12);
+        if visible(r2, bh) {
             let count = self.mode_count.min(4) + 1;
             let step = (w - 40) / count as i32;
             for k in 0..count {
                 let bx = x + 20 + step * k as i32;
-                let (mw, mh) = if k == 0 {
-                    (0, 0)
-                } else {
-                    self.modes[k - 1]
-                };
+                let (mw, mh) = if k == 0 { (0, 0) } else { self.modes[k - 1] };
                 let picked = self.vol.pref_w == mw && self.vol.pref_h == mh;
                 let txt = if k == 0 {
                     fmt(format_args!("Auto"))
@@ -553,9 +564,9 @@ impl Desk {
                 ui::button(
                     g,
                     bx,
-                    oy + 518,
+                    r2,
                     step - 6,
-                    30,
+                    bh,
                     8,
                     txt.str(),
                     if picked { BLUE } else { card },
@@ -566,11 +577,12 @@ impl Desk {
                 );
             }
         }
-        if visible(oy + 558, 20) {
+        let note_y = r2 + bh + s(12);
+        if visible(note_y, s(22)) {
             g.text(
                 x + 24,
-                oy + 558,
-                "Resolution preference is saved and applies on restart (UEFI GOP). Up/Down scrolls.",
+                note_y,
+                "Saved resolution applies on restart (UEFI GOP). Up/Down scrolls.",
                 0,
                 sub,
             );

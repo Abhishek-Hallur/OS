@@ -154,14 +154,31 @@ impl Desk {
             _ => 0x3458c9,
         }
     }
+    pub(super) fn sc(&self, v: i32) -> i32 {
+        (v * self.effective_scale() as i32 + 50) / 100
+    }
+    pub(super) fn dock_metrics(&self) -> (i32, i32, i32, i32) {
+        let sc = self.effective_scale() as i32;
+        let max_step = ((self.w - 40) / 11).max(36);
+        let step = ((DOCK_STEP * sc + 50) / 100).min(max_step);
+        let pad = ((DOCK_PAD * sc + 50) / 100).min((self.w - step * 11) / 2).max(6);
+        let icon = ((46 * sc + 50) / 100).min(step - 6).max(24);
+        let h = icon + (pad * 2).max(16);
+        (step, pad, icon, h)
+    }
     pub(super) fn dock_rect(&self) -> (i32, i32, i32, i32) {
-        let dw = 11 * DOCK_STEP + DOCK_PAD * 2;
+        let (step, pad, _, dh) = self.dock_metrics();
+        let dw = 11 * step + pad * 2;
         let dx = (self.w - dw) / 2;
-        let dy = self.h - DOCK_H - DOCK_MARGIN;
-        (dx, dy, dw, DOCK_H)
+        let dy = self.h - dh - DOCK_MARGIN;
+        (dx, dy, dw, dh)
     }
     pub fn clock_rect(&self) -> (i32, i32, i32, i32) {
-        (self.w - 78, 5, 68, 28)
+        let sc = self.effective_scale();
+        let bar_h = self.sc(BAR_H).min(76);
+        let cw = Canvas::text_width_scaled("00:00", 0, sc) + 22;
+        let ch = ((28 * sc as i32 + 50) / 100).min(bar_h - 6).max(24);
+        (self.w - cw - 10, (bar_h - ch) / 2, cw, ch)
     }
     pub fn set_modes(&mut self, modes: &[(u16, u16)]) {
         let n = modes.len().min(16);
@@ -170,8 +187,10 @@ impl Desk {
     }
     pub fn apply_scale(&mut self) {
         let sc = self.effective_scale() as i32;
+        let (_, dy, _, _) = self.dock_rect();
+        let bar = self.sc(BAR_H).min(76);
         let max_w = (self.w - 24).max(480);
-        let max_h = (self.h - BAR_H - DOCK_H - DOCK_MARGIN - 24).max(320);
+        let max_h = (dy - bar - 24).max(320);
         let base_w = (self.w * 60 / 100).clamp(624, 920);
         let base_h = (self.h - 178).clamp(420, 560);
         let nw = (base_w * sc / 100).clamp(520, max_w);
@@ -181,8 +200,7 @@ impl Desk {
                 w.w = nw;
                 w.h = nh;
                 w.x = ((self.w - w.w) / 2).max(12);
-                w.y = (BAR_H + ((self.h - BAR_H - (DOCK_H + DOCK_MARGIN) - w.h) / 2).max(12))
-                    .min(self.h - DOCK_H - DOCK_MARGIN - 60);
+                w.y = (bar + ((dy - bar - w.h) / 2).max(12)).min(dy - w.h - 10).max(bar + 6);
             }
         }
     }
@@ -715,8 +733,9 @@ impl Desk {
             return;
         }
         let (dx, dy, dw, dh) = self.dock_rect();
-        if y >= dy && y < dy + dh && x >= dx + DOCK_PAD && x < dx + dw - DOCK_PAD {
-            let i = ((x - (dx + DOCK_PAD)) / DOCK_STEP) as usize;
+        let (d_step, d_pad, _, _) = self.dock_metrics();
+        if y >= dy && y < dy + dh && x >= dx + d_pad && x < dx + dw - d_pad {
+            let i = ((x - (dx + d_pad)) / d_step) as usize;
             if i < 11 {
                 self.key(if i == 10 { 139 } else { 128 + i as u8 });
                 return;
@@ -804,8 +823,9 @@ impl Desk {
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
         let prev = self.hovered;
         let (dx, dy, dw, dh) = self.dock_rect();
-        self.hovered = if y >= dy && y < dy + dh && x >= dx + DOCK_PAD && x < dx + dw - DOCK_PAD {
-            let i = ((x - (dx + DOCK_PAD)) / DOCK_STEP) as usize;
+        let (d_step, d_pad, _, _) = self.dock_metrics();
+        self.hovered = if y >= dy && y < dy + dh && x >= dx + d_pad && x < dx + dw - d_pad {
+            let i = ((x - (dx + d_pad)) / d_step) as usize;
             if i < 11 {
                 i
             } else {
@@ -839,14 +859,16 @@ impl Desk {
             || (update && self.windows[8].desk == self.space)
     }
     pub fn clock(&self, g: &mut Canvas) {
+        g.scale_pct = self.effective_scale();
         let (cx, cy, cw, ch) = self.clock_rect();
         g.border_rect(cx, cy, cw, ch, 9, 0x202a46, 195, 0xffffff, 34);
         let t = ticks();
         let s = fmt(format_args!("{:02}:{:02}", t / 6000 % 100, t / 100 % 60));
-        let tw = Canvas::text_width(s.str(), 0);
-        g.text(cx + (cw - tw) / 2, cy + 5, s.str(), 0, WHITE);
+        let tw = Canvas::text_width_scaled(s.str(), 0, g.scale_pct);
+        g.text(cx + (cw - tw) / 2, cy + (ch - (18 * g.scale_pct as i32 / 100)).max(2) / 2, s.str(), 0, WHITE);
     }
     pub fn draw(&mut self, g: &mut Canvas) {
+        g.scale_pct = self.effective_scale();
         let t = ticks();
         self.frames += 1;
         g.wall(self.vol.theme);
@@ -1288,36 +1310,39 @@ impl Desk {
         }
         // Floating centered glass dock
         let (dx, dy, dw, dh) = self.dock_rect();
-        g.shadow(dx, dy, dw, dh, 24);
-        g.glass(dx, dy, dw, dh, 24, 0x141b30, 174);
+        let (d_step, d_pad, d_icon, _) = self.dock_metrics();
+        let d_rad = (dh / 3).clamp(14, 30);
+        g.shadow(dx, dy, dw, dh, d_rad);
+        g.glass(dx, dy, dw, dh, d_rad, 0x141b30, 174);
         for i in 0..11 {
-            let ix = dx + DOCK_PAD + i as i32 * DOCK_STEP + 5;
+            let slot_x = dx + d_pad + i as i32 * d_step;
+            let ix = slot_x + (d_step - d_icon) / 2;
             let hovered = self.hovered == i;
             if hovered {
-                g.border_rect(ix - 4, dy + 4, 54, dh - 8, 16, 0xffffff, 26, 0xffffff, 48);
+                g.border_rect(ix - 4, dy + 4, d_icon + 8, dh - 8, 16, 0xffffff, 26, 0xffffff, 48);
                 let label = fmt(format_args!(
                     "F{}  {}",
                     if i == 10 { 12 } else { i + 1 },
                     APPS[i]
                 ));
-                let lw = Canvas::text_width(label.str(), 0) + 24;
-                let tx = (ix + 23 - lw / 2).clamp(8, self.w - lw - 8);
-                let ty = dy - 40;
-                g.shadow(tx, ty, lw, 30, 10);
-                g.border_rect(tx, ty, lw, 30, 10, 0x12182b, 238, 0xffffff, 44);
+                let lw = Canvas::text_width_scaled(label.str(), 0, g.scale_pct) + 24;
+                let tx = (ix + d_icon / 2 - lw / 2).clamp(8, self.w - lw - 8);
+                let ty = dy - self.sc(40);
+                g.shadow(tx, ty, lw, self.sc(30), 10);
+                g.border_rect(tx, ty, lw, self.sc(30), 10, 0x12182b, 238, 0xffffff, 44);
                 g.text(tx + 12, ty + 6, label.str(), 0, WHITE);
             }
             let iy = if hovered && !self.vol.reduced {
-                dy + 7
+                dy + (dh - d_icon) / 2 - 4
             } else {
-                dy + 11
+                dy + (dh - d_icon) / 2 - 1
             };
-            g.icon(ix, iy, i);
+            g.icon_scaled(ix, iy, i, d_icon);
             if self.windows[i].desk == self.space {
                 let active = i == top_win;
-                let ind_w = if active { 14 } else { 6 };
+                let ind_w = if active { self.sc(14) } else { self.sc(6) };
                 g.rect(
-                    ix + (46 - ind_w) / 2,
+                    ix + (d_icon - ind_w) / 2,
                     dy + dh - 8,
                     ind_w,
                     4,
@@ -1326,7 +1351,7 @@ impl Desk {
                     256,
                 );
             } else if self.windows[i].minimized {
-                g.rect(ix + 21, dy + dh - 8, 4, 4, 2, 0xfebc2e, 220);
+                g.rect(ix + (d_icon - 4) / 2, dy + dh - 8, 4, 4, 2, 0xfebc2e, 220);
             }
         }
         self.draw_panel(g);

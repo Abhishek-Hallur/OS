@@ -27,6 +27,7 @@ pub struct Canvas {
     pub pixels: &'static mut [u32],
     pub w: usize,
     pub h: usize,
+    pub scale_pct: usize,
 }
 
 #[inline(always)]
@@ -122,7 +123,12 @@ fn apply_theme(c: u32, theme: usize) -> u32 {
 
 impl Canvas {
     pub fn new(pixels: &'static mut [u32], w: usize, h: usize) -> Self {
-        Self { pixels, w, h }
+        Self {
+            pixels,
+            w,
+            h,
+            scale_pct: 100,
+        }
     }
 
     /// Cover-fit bilinear wallpaper scaling supporting 640x360 (and legacy 512x384 fallback)
@@ -578,18 +584,97 @@ impl Canvas {
     }
 
     pub fn icon(&mut self, x: i32, y: i32, i: usize) {
+        let sc = self.scale_pct.max(100);
+        let sz = (46 * sc as i32 + 50) / 100;
+        self.icon_scaled(x, y, i, sz);
+    }
+
+    pub fn icon_scaled(&mut self, x: i32, y: i32, i: usize, size: i32) {
         let idx = i % ACC.len();
-        self.border_rect(x, y, 46, 46, 12, ACC[idx], 256, WHITE, 46);
-        self.rect(x + 1, y + 1, 44, 22, 10, WHITE, 24);
-        self.mask(x + 7, y + 7, WHITE, &ICON[idx * 1024..][..1024]);
+        let sz = size.max(16);
+        let r = (sz * 12 / 46).max(4);
+        self.border_rect(x, y, sz, sz, r, ACC[idx], 256, WHITE, 46);
+        self.rect(x + 1, y + 1, sz - 2, (sz - 2) / 2, (r - 2).max(2), WHITE, 24);
+        let pad = (sz * 7 / 46).max(2);
+        let dst = sz - pad * 2;
+        self.mask_scaled(
+            x + pad,
+            y + pad,
+            32,
+            32,
+            dst,
+            dst,
+            WHITE,
+            &ICON[idx * 1024..][..1024],
+        );
+    }
+
+    fn mask_scaled(
+        &mut self,
+        x: i32,
+        y: i32,
+        sw: usize,
+        sh: usize,
+        dw: i32,
+        dh: i32,
+        c: u32,
+        data: &[u8],
+    ) {
+        if dw <= 0 || dh <= 0 || sw == 0 || sh == 0 {
+            return;
+        }
+        let cw = self.w as i32;
+        let ch = self.h as i32;
+        let y0 = y.max(0);
+        let y1 = (y + dh).min(ch);
+        let x0 = x.max(0);
+        let x1 = (x + dw).min(cw);
+        if y0 >= y1 || x0 >= x1 {
+            return;
+        }
+        let sx_step = ((sw - 1) << 16) / (dw.max(2) as usize - 1);
+        let sy_step = ((sh - 1) << 16) / (dh.max(2) as usize - 1);
+        for v in y0..y1 {
+            let sy_fp = ((v - y) as usize) * sy_step;
+            let sy = (sy_fp >> 16).min(sh - 1);
+            let sy1 = (sy + 1).min(sh - 1);
+            let fy = sy_fp & 0xffff;
+            let r0 = &data[sy * sw..(sy + 1) * sw];
+            let r1 = &data[sy1 * sw..(sy1 + 1) * sw];
+            let row_off = (v as usize) * self.w;
+            for u in x0..x1 {
+                let sx_fp = ((u - x) as usize) * sx_step;
+                let sx = (sx_fp >> 16).min(sw - 1);
+                let sx1 = (sx + 1).min(sw - 1);
+                let fx = sx_fp & 0xffff;
+                let top = ((r0[sx] as usize * (65536 - fx) + r0[sx1] as usize * fx) >> 16) as usize;
+                let bot = ((r1[sx] as usize * (65536 - fx) + r1[sx1] as usize * fx) >> 16) as usize;
+                let a = (top * (65536 - fy) + bot * fy) >> 16;
+                if a != 0 {
+                    let p = &mut self.pixels[row_off + u as usize];
+                    *p = mix(*p, c, (a as u32 + 1).min(256));
+                }
+            }
+        }
     }
 
     pub fn text(&mut self, mut x: i32, y: i32, s: &str, z: usize, c: u32) -> i32 {
         let z = z.min(2);
+        let sc = self.scale_pct.max(100);
+        if sc <= 100 {
+            for b in s.bytes() {
+                let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * 1153;
+                self.mask(x, y, c, &FONT[k + 1..k + 1153]);
+                x += FONT[k] as i32;
+            }
+            return x;
+        }
+        let dw = (32 * sc as i32 + 50) / 100;
+        let dh = (36 * sc as i32 + 50) / 100;
         for b in s.bytes() {
             let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * 1153;
-            self.mask(x, y, c, &FONT[k + 1..k + 1153]);
-            x += FONT[k] as i32;
+            self.mask_scaled(x, y, 32, 36, dw, dh, c, &FONT[k + 1..k + 1153]);
+            x += ((FONT[k] as i32) * sc as i32 + 50) / 100;
         }
         x
     }
@@ -602,6 +687,11 @@ impl Canvas {
             w += FONT[k] as i32;
         }
         w
+    }
+
+    pub fn text_width_scaled(s: &str, z: usize, scale_pct: usize) -> i32 {
+        let sc = scale_pct.max(100) as i32;
+        (Self::text_width(s, z) * sc + 50) / 100
     }
 
     /// Frosted glass surface with subtle vertical specular sheen and crisp 1px AA bevel border.
