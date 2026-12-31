@@ -69,7 +69,7 @@ Reviewed these free references at checkpoint `766a43a`. Start with [Writing an O
   - `1024x768`: `GOP 1024x768 stride=1024` -> `IMG (1024, 768)` MATCH=True (visually inspected `reports/res-1024x768.png`)
   - `1280x720`: `GOP 1280x720 stride=1280` -> `IMG (1280, 720)` MATCH=True (visually inspected `reports/res-1280x720.png`)
   - `1280x800` (16:10): `GOP 1280x800 stride=1280` -> `IMG (1280, 800)` MATCH=True
-  - `1366x768`: `GOP 1366x768 stride=1366` -> `IMG (1360, 768)` (QEMU VGA rounds screendump width to multiple of 8)
+  - **`1366x768`: UNSUPPORTED in QEMU** (`reports/audit-1366x768.png`): EDK2 reports `width=1366 stride=1366` while QEMU Bochs VBE (`-vga std`) scans out `1360` px/row (`1366 & !7`), causing diagonal row skew. `src/hal.rs` auto-ranker skips non-mod-8 widths.
   - `1920x1080`: `GOP 1920x1080 stride=1920` -> `IMG (1920, 1080)` MATCH=True
   - `2560x1440` (2K): `GOP 2560x1440 stride=2560` -> `IMG (2560, 1440)` MATCH=True (visually inspected `reports/res-2560x1440.png`)
   - `3840x2160` (4K): `GOP 3840x2160 stride=3840` -> `IMG (3840, 2160)` MATCH=True (visually inspected `reports/res-3840x2160.png`)
