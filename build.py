@@ -1,0 +1,77 @@
+"""Local-only cross build. No rustup mutation, host linker or disk utility."""
+from pathlib import Path
+import os, subprocess as sp, hashlib, tarfile, tomllib, shutil
+from struct import pack,pack_into,unpack
+root=Path(__file__).resolve().parent
+os.chdir(root)
+out=root/'out'
+out.mkdir(exist_ok=True)
+os.environ.update(TEMP=str(out),TMP=str(out),TMPDIR=str(out))
+host='x86_64-pc-windows-gnu'
+rust=Path(os.environ.get('LUMA_RUST',Path.home()/'.rustup/toolchains'/('stable-'+host)))
+target='x86_64-unknown-uefi'
+sysroot=out/'sys'
+if not (sysroot/'lib/rustlib'/target/'lib').exists():
+    pkg=tomllib.loads((rust/'lib/rustlib/multirust-channel-manifest.toml').read_text())['pkg']['rust-std']['target'][target]
+    archive=out/'std.xz'
+    if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest()!=pkg['xz_hash']:
+        sp.run(['curl.exe','-fsSL',pkg['xz_url'],'-o',archive],check=True)
+    if hashlib.sha256(archive.read_bytes()).hexdigest()!=pkg['xz_hash']: raise ValueError('target checksum')
+    with tarfile.open(archive) as t: t.extractall(out,filter='data')
+    src=out/pkg['xz_url'].split('/')[-1][:-7]/('rust-std-'+target)/'lib'
+    shutil.copytree(src,sysroot/'lib',dirs_exist_ok=True)
+from PIL import Image,ImageFont,ImageDraw
+with (out/'font').open('wb') as f:
+    for size,weight in [(14,580),(17,700),(28,740)]:
+        font=ImageFont.truetype('assets/Manrope.ttf',size)
+        font.set_variation_by_axes([weight])
+        for c in map(chr,range(32,127)):
+            im=Image.new('L',(32,36))
+            ImageDraw.Draw(im).text((1,size+1),c,font=font,anchor='ls',fill=255)
+            f.write(bytes([round(font.getlength(c))])+im.tobytes())
+efi=out/'BOOTX64.EFI'
+sp.run([rust/'bin/rustc.exe','--edition=2021','--target',target,'--sysroot',sysroot,
+        '-C','linker='+str(rust/'lib/rustlib'/host/'bin/rust-lld.exe'),
+        '-C','opt-level=3','-C','panic=abort','-C','lto=fat','-C','codegen-units=1',
+        '-C','link-arg=/timestamp:0','src/main.rs','-o',efi],check=True)
+# FAT16, 512 byte clusters, two mirrored allocation tables.
+data=efi.read_bytes()
+n=(len(data)+511)//512
+assert n<16200
+fat=bytearray(16384*512)
+pack_into('<3s8sHBHBHHBHHHII3BI11s8s',fat,0,b'\xeb\x3c\x90',b'LUMA    ',512,1,1,2,512,16384,248,64,32,64,0,0,128,0,41,2026,b'LUMA       ',b'FAT16   ')
+fat[510:512]=b'\x55\xaa'
+chain=[65528,65535,65535,65535]+list(range(5,4+n))+[65535]
+for sector in (1,65): pack_into('<%dH'%len(chain),fat,sector*512,*chain)
+def entry(s,i,name,cluster,size=0):
+    pack_into('<11sB14xHI',fat,s*512+i*32,name.encode().ljust(11),32 if size else 16,cluster,size)
+entry(129,0,'EFI',2)
+for s,c,parent in [(161,2,0),(162,3,2)]:
+    entry(s,0,'.',c)
+    entry(s,1,'..',parent)
+entry(161,2,'BOOT',3)
+entry(162,2,'BOOTX64 EFI',4,len(data))
+fat[163*512:163*512+len(data)]=data
+# ISO9660 and UEFI El Torito no-emulation boot catalog
+iso=bytearray(24*2048)+fat
+def both(x,t='I'):return pack('<'+t,x)+pack('>'+t,x)
+def put(s,p,b):iso[s*2048+p:s*2048+p+len(b)]=b
+def record(s,size,name,d=0):
+    length=(33+len(name)+1)&~1
+    return (bytes([length,0])+both(s)+both(size)+bytes([126,1,1,0,0,0,0,d,0,0])+both(1,'H')+bytes([len(name)])+name).ljust(length,b'\0')
+for i,k in enumerate([1,0,255]):put(16+i,0,bytes([k])+b'CD001\x01')
+put(16,8,b'LUMA'.ljust(32)*2)
+put(16,80,both(len(iso)//2048))
+put(16,120,both(1,'H')*2+both(2048,'H')+both(10)+pack('<I',20)+bytes(4)+pack('>I',21))
+r=record(22,2048,b'\0',2)
+put(16,156,r)
+put(16,190,b' '*623+(b'0'*16+b'\0')*4+b'\1')
+put(17,7,b'EL TORITO SPECIFICATION')
+put(17,71,pack('<I',19))
+v=bytearray(b'\1\xef'+bytes(28)+b'\x55\xaa')
+pack_into('<H',v,28,-sum(unpack('<16H',v))&65535)
+put(19,0,v+pack('<B5xHI',136,16384,24))
+for i,e in enumerate('<>'):put(20+i,0,pack(e+'BBIHxx',1,0,22,1))
+put(22,0,r+record(22,2048,b'\1',2)+record(19,2048,b'BOOT.CAT;1')+record(24,len(fat),b'EFI.IMG;1'))
+(out/'Luma.iso').write_bytes(iso)
+print('EFI',len(data),'ISO',len(iso))
