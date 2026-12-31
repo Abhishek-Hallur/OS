@@ -61,6 +61,7 @@ pub struct File {
 }
 pub struct Volume {
     pub files: [File; 8],
+    pub installed: [bool; 2],
     pub theme: usize,
     pub online: bool,
     pub enabled: [bool; 11],
@@ -68,6 +69,7 @@ pub struct Volume {
 impl Volume {
     pub fn empty() -> Self {
         Self {
+            installed: [true; 2],
             theme: 0,
             online: true,
             enabled: [true; 11],

@@ -106,10 +106,37 @@ unsafe fn load(pool: &mut Pool, image: &[u8]) -> Option<Process> {
         io,
     })
 }
+pub const BINARIES: [&[u8]; 2] = [CALC, WORDS];
+pub const NAMES: [&str; 2] = ["calc", "wc"];
+static mut ARENA: [usize; 2] = [0; 2];
 pub unsafe fn init(pool: &mut Pool) {
-    APPS[0] = Some(load(pool, CALC).expect("calculator image"));
-    APPS[1] = Some(load(pool, WORDS).expect("words image"));
+    for i in 0..2 {
+        ARENA[i] = pool.alloc(24).unwrap();
+        assert!(set(i, true))
+    }
     log("PE_LOADED\n");
+}
+// Calls are serialized in the desktop thread. No process can be active here.
+// Returning an image to its reserved arena also wipes input and output pages.
+pub fn set(i: usize, installed: bool) -> bool {
+    unsafe {
+        if APPS[i].is_some() == installed {
+            return true;
+        }
+        APPS[i] = None;
+        core::ptr::write_bytes(ARENA[i] as *mut u8, 0, 24 * 4096);
+        if installed {
+            let mut pages = Pool::reserved(ARENA[i], 24);
+            APPS[i] = load(&mut pages, BINARIES[i]);
+            if APPS[i].is_none() {
+                return false;
+            }
+            log("INSTALLED\n");
+        } else {
+            log("REMOVED\n")
+        }
+        true
+    }
 }
 extern "C" {
     fn enter_user(root: usize, ip: usize, stack: usize) -> usize;
@@ -119,7 +146,11 @@ extern "C" {
 }
 pub fn run(id: usize, s: &str) -> Text<96> {
     let mut result = Text::empty();
-    let p = unsafe { APPS[id].unwrap() };
+    let Some(p) = (unsafe { APPS[id] }) else {
+        result.set("Not installed. Open Software (F6).");
+        log("NOT_INSTALLED\n");
+        return result;
+    };
     if s.len() > 4092 {
         result.set("Input too long");
         return result;

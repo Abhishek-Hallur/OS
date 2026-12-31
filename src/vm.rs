@@ -33,6 +33,7 @@ pub unsafe fn protect(t: &mut [u64], pool: &mut Pool, guard: usize) {
     }
     page(t, pool, 0, 0);
     page(t, pool, guard, 0);
+    page(t, pool, guard + 17 * 4096, 0);
     let image: usize;
     asm!("lea {}, [rip + __ImageBase]",out(reg)image);
     let word = |p: usize| (p as *const u16).read_unaligned() as usize;

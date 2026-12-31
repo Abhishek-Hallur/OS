@@ -29,11 +29,20 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
     log("ENTRY\n");
     let mut screen = boot(handle, system);
     log("EXIT\n");
-    let guard = screen.pool.alloc(17).unwrap();
+    let guard = screen.pool.alloc(82).unwrap();
     init(&mut screen.pool, guard);
     log("PAGING\n");
     #[cfg(fault_probe)]
     asm!("xor rax,rax","mov rax,[rax]",out("rax")_);
+    // Reserve the native kernel stack, including the Win64 home area.
+    let state = screen.pool.alloc(1).unwrap() as *mut Screen;
+    state.write(screen);
+    asm!("mov rsp, {end}","sub rsp,32","call {entry}","ud2",
+        end=in(reg)guard+82*4096,entry=sym desktop,in("rcx")state,in("rdx")guard,options(noreturn))
+}
+unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
+    let mut screen = state.read();
+    log("KSTACK\n");
     input::start();
     let mut io = input::Input::new();
     task::setup(guard + 4096, 65536);

@@ -35,6 +35,7 @@ pub struct Desk {
     output: Text<512>,
     notice: Text<64>,
 
+    packages: bool,
     playing: bool,
     frame: u64,
 
@@ -44,6 +45,9 @@ impl Desk {
     pub fn new(ram: usize, mut store: crate::storage::Storage) -> Self {
         let mut vol = Volume::new();
         store.mount(&mut vol);
+        for i in 0..2 {
+            assert!(crate::process::set(i, vol.installed[i]))
+        }
         let mut s = Self {
             windows: [Window {
                 x: 84,
@@ -73,6 +77,7 @@ impl Desk {
             output: Text::empty(),
             notice: Text::empty(),
 
+            packages: true,
             playing: false,
             frame: 0,
 
@@ -300,6 +305,22 @@ impl Desk {
             _ => {}
         }
     }
+    fn package(&mut self, i: usize) {
+        let install = !self.vol.installed[i];
+        if crate::process::set(i, install) {
+            self.vol.installed[i] = install;
+            self.notice.set(
+                fmt(format_args!(
+                    "{} {}",
+                    crate::process::NAMES[i],
+                    if install { "installed" } else { "removed" }
+                ))
+                .str(),
+            );
+        } else {
+            self.notice.set("Could not load executable.")
+        }
+    }
     fn shell(&mut self) {
         let (op, arg) = self
             .cmd
@@ -391,6 +412,11 @@ impl Desk {
                         log("THEME\n")
                     }
                 }
+                5 => match c {
+                    32 => self.packages = !self.packages,
+                    49 | 50 if self.packages => self.package((c - 49) as usize),
+                    _ => {}
+                },
                 7 => self.notice.len = 0,
                 8 => {
                     if let Some(m) = self.media() {
@@ -501,6 +527,12 @@ impl Desk {
                             self.close(row)
                         } else {
                             self.raise(row)
+                        }
+                    }
+                    5 if b < 94 => self.packages = !self.packages,
+                    5 if self.packages => {
+                        if row < 2 {
+                            self.package(row)
                         }
                     }
                     5 if b >= 94 && row < 10 && row != 5 && row != 7 => {
@@ -825,6 +857,48 @@ impl Desk {
                         }
                     }
                 }
+                5 if self.packages => {
+                    g.text(
+                        a,
+                        b,
+                        "Local packages     /     Space for desktop components",
+                        0,
+                        accent,
+                    );
+                    for j in 0..2 {
+                        g.text(
+                            a,
+                            row(j),
+                            if j == 0 {
+                                "1    Calculator   (calc)"
+                            } else {
+                                "2    Word count   (wc)"
+                            },
+                            1,
+                            c,
+                        );
+                        g.text(
+                            a + 235,
+                            row(j),
+                            fmt(format_args!("{} B", crate::process::BINARIES[j].len())).str(),
+                            0,
+                            sub,
+                        );
+                        g.text(
+                            x + w - 106,
+                            row(j),
+                            if self.vol.installed[j] {
+                                "Remove"
+                            } else {
+                                "Install"
+                            },
+                            0,
+                            accent,
+                        );
+                    }
+                    g.text(a, row(5), "Run installed commands in Terminal.", 0, sub);
+                    g.text(a, row(6), self.store.status(), 0, sub);
+                }
                 4 | 5 => {
                     g.text(
                         a,
@@ -832,7 +906,7 @@ impl Desk {
                         if i == 4 {
                             "Select to focus   /   End closes the window"
                         } else {
-                            "Built-in components   /   Click to toggle"
+                            "Components   /   Click a row to toggle. Space for packages"
                         },
                         0,
                         sub,
@@ -1012,3 +1086,4 @@ impl Desk {
         }
     }
 }
+

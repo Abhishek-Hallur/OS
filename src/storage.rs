@@ -5,7 +5,7 @@ use crate::{
     fs::Volume,
     hal::{log, Pool},
 };
-const SIZE: usize = 17408;
+const SIZE: usize = 23040;
 const MAGIC: &[u8; 8] = b"LUMA-FS1";
 const STRIDE: usize = 2080;
 fn crc(data: &[u8]) -> u32 {
@@ -20,6 +20,13 @@ fn crc(data: &[u8]) -> u32 {
 }
 fn encode(v: &Volume, d: &mut [u8]) {
     d.fill(0);
+    for (i, bin) in crate::process::BINARIES.iter().enumerate() {
+        if v.installed[i] {
+            let start = 16896 + 3072 * i;
+            assert!(bin.len() <= 3072);
+            d[start..start + bin.len()].copy_from_slice(bin);
+        }
+    }
     d[16640] = v.theme as u8;
     d[16641] = (!v.online) as u8;
     for i in 0..11 {
@@ -38,6 +45,11 @@ fn encode(v: &Volume, d: &mut [u8]) {
 }
 fn decode(d: &[u8]) -> Option<Volume> {
     let mut v = Volume::empty();
+    for (i, bin) in crate::process::BINARIES.iter().enumerate() {
+        let start = 16896 + 3072 * i;
+        // Only exact copies from this release may be linked into the registry.
+        v.installed[i] = &d[start..start + bin.len()] == *bin;
+    }
     v.theme = d[16640] as usize;
     if v.theme > 2 {
         return None;
@@ -79,7 +91,7 @@ pub struct Storage {
 }
 impl Storage {
     pub unsafe fn new(pool: &mut Pool) -> Self {
-        let body = core::slice::from_raw_parts_mut(pool.alloc(5).unwrap() as *mut u8, SIZE);
+        let body = core::slice::from_raw_parts_mut(pool.alloc(6).unwrap() as *mut u8, SIZE);
         Self {
             disk: Disk::attach(pool),
             generation: 0,
@@ -124,14 +136,19 @@ impl Storage {
                 self.failed = true;
                 break;
             }
-            if h[16..20] != crc(self.body).to_le_bytes() {
+            let legacy = h[24] == 0;
+            let body_size = if legacy { 17408 } else { SIZE };
+            if h[16..20] != crc(&self.body[..body_size]).to_le_bytes() {
                 bad = true;
                 continue;
             }
-            let Some(vol) = decode(self.body) else {
+            let Some(mut vol) = decode(self.body) else {
                 bad = true;
                 continue;
             };
+            if legacy {
+                vol.installed = [true; 2]
+            }
             if seq > self.generation {
                 *v = vol;
                 self.generation = seq
@@ -167,6 +184,7 @@ impl Storage {
         };
         let lba = 8 + (seq % 2) * 48;
         let mut h = [0u8; 512];
+        h[24] = 1;
         h[..8].copy_from_slice(MAGIC);
         h[8..16].copy_from_slice(&seq.to_le_bytes());
         h[16..20].copy_from_slice(&crc(&scratch).to_le_bytes());

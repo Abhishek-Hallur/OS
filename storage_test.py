@@ -17,7 +17,7 @@ assert trace.count('COMMIT')==3
 data=disk.read_bytes()
 for seq,base,content in [(2,8,b'h'),(3,56,b'hi')]:
     h=data[base*512:][:512]
-    b=data[(base+1)*512:][:17408]
+    b=data[(base+1)*512:][:23040]
     assert h[:8]==b'LUMA-FS1' and int.from_bytes(h[8:16],'little')==seq
     assert int.from_bytes(h[16:20],'little')==zlib.crc32(b)
     assert int.from_bytes(h[20:24],'little')==zlib.crc32(h[:20])

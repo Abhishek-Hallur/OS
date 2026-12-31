@@ -200,6 +200,10 @@ pub struct Pool {
     pages: usize,
 }
 impl Pool {
+    pub unsafe fn reserved(base: usize, pages: usize) -> Self {
+        Self { base, pages }
+    }
+
     pub fn alloc(&mut self, n: usize) -> Option<usize> {
         if n == 0 || n > self.pages {
             return None;
