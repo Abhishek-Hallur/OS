@@ -954,21 +954,22 @@ impl Desk {
                     256,
                 );
             }
-            let title_w = Canvas::text_width(APPS[i], 1);
+            let title_w = Canvas::text_width_scaled(APPS[i], 1, g.scale_pct);
             g.text(
                 x + (w - title_w) / 2,
-                y + 12,
+                y + (TITLE_H - self.sc(24)).max(4) / 2,
                 APPS[i],
                 1,
                 if focused { c } else { sub },
             );
             let desk_tag = if win.desk == 0 { "Desk 01" } else { "Desk 02" };
-            let tag_w = Canvas::text_width(desk_tag, 0) + 16;
+            let tag_w = Canvas::text_width_scaled(desk_tag, 0, g.scale_pct) + 16;
+            let tag_h = self.sc(24).min(TITLE_H - 12);
             ui::badge(
                 g,
                 x + w - tag_w - 12,
-                y + 12,
-                24,
+                y + (TITLE_H - tag_h) / 2,
+                tag_h,
                 desk_tag,
                 if dark { 0x28324f } else { 0xe2e8f6 },
                 220,
@@ -979,8 +980,8 @@ impl Desk {
 
             let a = x + 24;
             let b = y + TITLE_H + 14;
-            let row = |j: usize| y + 100 + j as i32 * 36;
-            let foot_y = y + win_h - 38;
+            let row = |j: usize| y + TITLE_H + self.sc(52) + j as i32 * self.sc(36);
+            let foot_y = y + win_h - self.sc(38);
             match i {
                 0 => self.file_paint(g, x, y, w, win_h, c, sub, accent),
                 1 | 2 => {
@@ -998,8 +999,16 @@ impl Desk {
                     g.text(a, b, header, 1, accent);
                     let mut u = a;
                     let mut v = row(0);
-                    let bottom_limit = foot_y - 26;
-                    let max_lines = ((bottom_limit - row(0)) / 21).max(1);
+                    let line_h = self.sc(21);
+                    let bottom_limit = foot_y - self.sc(26);
+                    let max_lines = ((bottom_limit - row(0)) / line_h).max(1);
+                    let byte_adv = |b: u8, sc: usize| {
+                        Canvas::text_width_scaled(
+                            core::str::from_utf8(core::slice::from_ref(&b)).unwrap_or(" "),
+                            0,
+                            sc,
+                        )
+                    };
                     if i == 1 {
                         let mut col = a;
                         let mut lines = 0;
@@ -1012,15 +1021,15 @@ impl Desk {
                                 col = a;
                                 lines += 1
                             } else if ch != 0 {
-                                col += advance(ch)
+                                col += byte_adv(ch, g.scale_pct)
                             }
                         }
-                        v -= (lines - (max_lines - 1)).max(0) * 21;
+                        v -= (lines - (max_lines - 1)).max(0) * line_h;
                     }
                     for (j, ch) in s.bytes().chain([0]).enumerate() {
                         if u > x + w - 44 {
                             u = a;
-                            v += 21
+                            v += line_h
                         }
                         if v > bottom_limit {
                             break;
@@ -1028,18 +1037,18 @@ impl Desk {
                         if v < row(0) {
                             if ch == 10 {
                                 u = a;
-                                v += 21
+                                v += line_h
                             } else if ch != 0 {
-                                u += advance(ch)
+                                u += byte_adv(ch, g.scale_pct)
                             }
                             continue;
                         }
                         if j == pos {
-                            g.rect(u, v, 2, 19, 1, accent, 256)
+                            g.rect(u, v, 2, self.sc(19), 1, accent, 256)
                         }
                         if ch == 10 {
                             u = a;
-                            v += 21
+                            v += line_h
                         } else if ch != 0 {
                             u = g.text(u, v, &s[j..j + 1], 0, c)
                         }

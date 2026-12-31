@@ -64,7 +64,10 @@ impl Desk {
         (px, BAR_H + 8, pw, 364)
     }
     fn menu_rect(&self) -> (i32, i32, i32, i32) {
-        (12, BAR_H + 8, 286, 324)
+        let bar_h = self.sc(BAR_H).min(76);
+        let pw = self.sc(286).min(self.w - 24);
+        let ph = (self.sc(66) + 6 * self.sc(42)).min(self.h - bar_h - 24);
+        (12, bar_h + 8, pw, ph)
     }
     fn header_right_positions(&self) -> (i32, i32, i32) {
         let (cx, _, _, _) = self.clock_rect();
@@ -131,21 +134,35 @@ impl Desk {
         self.clock(g)
     }
     pub(super) fn header_click(&mut self, x: i32) {
-        let (search_x, ctrl_x, alerts_x) = self.header_right_positions();
-        let (cx, _, _, _) = self.clock_rect();
-        if (8..=105).contains(&x) {
+        let sc = self.effective_scale();
+        let s = |v: i32| self.sc(v);
+        let luma_end = s(42) + Canvas::text_width_scaled("Luma", 1, sc) + s(10);
+        let desk_label = if self.space == 0 { "Desk 01" } else { "Desk 02" };
+        let desk_w = Canvas::text_width_scaled(desk_label, 0, sc) + s(24);
+        let desk_end = luma_end + desk_w + s(12);
+        let ov_end = desk_end + Canvas::text_width_scaled("Overview", 0, sc) + s(18);
+
+        let (clk_x, _, _, _) = self.clock_rect();
+        let alerts_w = Canvas::text_width_scaled("Alerts", 0, sc);
+        let alerts_x = clk_x - s(16) - alerts_w - s(14);
+        let ctrl_w = Canvas::text_width_scaled("Controls", 0, sc);
+        let ctrl_x = alerts_x - s(20) - ctrl_w;
+        let search_w = Canvas::text_width_scaled("Search  F12", 0, sc);
+        let search_x = ctrl_x - s(22) - search_w;
+
+        if x >= 4 && x < luma_end {
             self.panel(1)
-        } else if (106..=196).contains(&x) {
+        } else if x >= luma_end && x < desk_end {
             self.panel = 0;
             self.key(138)
-        } else if (197..=300).contains(&x) {
+        } else if x >= desk_end && x < ov_end {
             self.panel(3)
         } else if x >= search_x - 10 && x < ctrl_x - 10 {
             self.panel = 0;
             self.key(139)
         } else if x >= ctrl_x - 10 && x < alerts_x - 10 {
             self.panel(2)
-        } else if x >= alerts_x - 10 && x < cx - 4 {
+        } else if x >= alerts_x - 10 && x < clk_x - 4 {
             self.panel = 0;
             self.raise(7)
         } else {
@@ -212,8 +229,10 @@ impl Desk {
         match self.panel {
             1 => {
                 let (px, py, pw, _) = self.menu_rect();
-                if x >= px + 10 && x < px + pw - 10 && y >= py + 58 && y < py + 310 {
-                    self.action(((y - (py + 58)) / 42) as usize)
+                let top = py + self.sc(58);
+                let step = self.sc(42);
+                if x >= px + 10 && x < px + pw - 10 && y >= top && y < top + step * 6 {
+                    self.action(((y - top) / step) as usize)
                 } else {
                     self.panel = 0
                 }
@@ -277,11 +296,15 @@ impl Desk {
         g.glass(x, y, w, h, 20, paper, if dark { 244 } else { 248 });
         if self.panel == 1 {
             // KDE Plasma-inspired clean launcher
+            let sc = g.scale_pct.max(100);
+            let s = |v: i32| self.sc(v);
             for j in 0..3 {
-                g.rect(x + 22 + j * 5, y + 26 - j * 3, 3, 8 + j * 3, 1, BLUE, 256)
+                g.rect(x + s(22) + j * s(5), y + s(26) - j * s(3), s(3).max(2), s(8 + j * 3), 1, BLUE, 256)
             }
-            g.text(x + 44, y + 16, "Luma   0.3", 1, c);
-            g.rect(x + 20, y + 49, w - 40, 1, 0, sub, 48);
+            g.text(x + s(44), y + s(14), "Luma   0.3", 1, c);
+            g.rect(x + s(20), y + s(49), w - s(40), 1, 0, sub, 48);
+            let step = s(42);
+            let row_h = s(34);
             for (i, (label, hint)) in [
                 ("Settings", "F4"),
                 ("System monitor", "F8"),
@@ -293,14 +316,18 @@ impl Desk {
             .iter()
             .enumerate()
             {
-                let v = y + 66 + i as i32 * 42;
-                if i % 2 == 0 {
-                    g.rect(x + 14, v - 4, w - 28, 34, 9, card, if dark { 110 } else { 140 });
+                let v = y + s(62) + i as i32 * step;
+                if v + row_h > y + h - 8 {
+                    break;
                 }
-                g.text(x + 24, v + 3, label, 0, c);
-                let hw = Canvas::text_width(hint, 0) + 14;
-                g.border_rect(x + w - hw - 22, v, hw, 24, 6, card, 230, sub, 30);
-                g.text(x + w - hw - 15, v + 3, hint, 0, sub);
+                if i % 2 == 0 {
+                    g.rect(x + s(12), v - s(3), w - s(24), row_h, 9, card, if dark { 110 } else { 140 });
+                }
+                g.text(x + s(22), v + s(3), label, 0, c);
+                let hw = Canvas::text_width_scaled(hint, 0, sc) + s(14);
+                let bh = s(24);
+                g.border_rect(x + w - hw - s(18), v + (row_h - s(6) - bh) / 2, hw, bh, 6, card, 230, sub, 30);
+                g.text(x + w - hw - s(11), v + (row_h - s(6) - s(18)) / 2, hint, 0, sub);
             }
         } else if self.panel == 2 {
             // COSMIC-inspired quick controls with pill toggles
