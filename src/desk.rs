@@ -255,12 +255,16 @@ impl Desk {
             log("ATTR\n");
             return;
         }
-        if valid && f.locked && (c == 144 || c == b'r') {
+        if valid && f.locked && (c == 144 || c == b'r' || c == b'c') {
             self.notice.set("Read only. Press P in Files to unlock.");
             self.raise(7);
             return;
         }
         match c {
+            b'c' if valid && !self.trash => {
+                f.compressed = !f.compressed;
+                log("COMPRESSION\n")
+            }
             b't' => {
                 self.trash = !self.trash;
                 self.sel = self
@@ -709,6 +713,8 @@ impl Desk {
                             v,
                             if f.locked {
                                 "Read only"
+                            } else if f.compressed {
+                                "Compressed"
                             } else if f.name.str().ends_with(".md") {
                                 "Markdown"
                             } else {
@@ -720,7 +726,15 @@ impl Desk {
                         g.text(
                             x + w - 100,
                             v,
-                            fmt(format_args!("{} B", f.data.len)).str(),
+                            fmt(format_args!(
+                                "{} B",
+                                if f.compressed {
+                                    crate::codec::pack(f.data.str().as_bytes(), &mut [0; 2048])
+                                } else {
+                                    f.data.len
+                                }
+                            ))
+                            .str(),
                             0,
                             sub,
                         );
@@ -733,7 +747,7 @@ impl Desk {
                             if self.trash {
                                 "Enter   Restore      Del   Erase"
                             } else {
-                                "Enter  Open    R  Move    D  Copy    P  Lock    Del  Trash"
+                                "R  Move    D  Copy    C  Pack    P  Lock    Del  Trash"
                             },
                             0,
                             sub,
@@ -1086,4 +1100,3 @@ impl Desk {
         }
     }
 }
-

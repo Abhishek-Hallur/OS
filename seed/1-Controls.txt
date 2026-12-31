@@ -1,5 +1,7 @@
 Files
-N creates a file. R renames. D duplicates.
+N creates. R renames or moves. D copies.
+Use / in a name to group by path.
+C toggles compression. P toggles read-only.
 Delete moves a file to Trash. T opens Trash.
 Return opens a file or restores it from Trash.
 Delete in Trash permanently clears that slot.

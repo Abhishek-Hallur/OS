@@ -58,6 +58,7 @@ pub struct File {
     pub data: Text<2048>,
     pub trash: bool,
     pub locked: bool,
+    pub compressed: bool,
 }
 pub struct Volume {
     pub files: [File; 8],
@@ -78,6 +79,7 @@ impl Volume {
                 data: Text::empty(),
                 trash: false,
                 locked: false,
+                compressed: false,
             }; 8],
         }
     }
@@ -104,6 +106,8 @@ impl Volume {
             return None;
         }
         let i = self.files.iter().position(|f| f.name.len == 0)?;
+        self.files[i].locked = false;
+        self.files[i].compressed = false;
         self.files[i].name.set(name);
         self.files[i].data.set(s);
         Some(i)

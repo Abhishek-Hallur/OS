@@ -40,7 +40,16 @@ fn encode(v: &Volume, d: &mut [u8]) {
         slot[1] = f.trash as u8 | (f.locked as u8) << 1;
         slot[2..4].copy_from_slice(&(f.data.len as u16).to_le_bytes());
         slot[4..4 + f.name.len].copy_from_slice(f.name.str().as_bytes());
-        slot[32..32 + f.data.len].copy_from_slice(f.data.str().as_bytes())
+        if f.compressed {
+            slot[1] |= 4;
+            let out = crate::codec::pack(
+                f.data.str().as_bytes(),
+                (&mut slot[32..]).try_into().unwrap(),
+            );
+            slot[28..30].copy_from_slice(&(out as u16).to_le_bytes());
+        } else {
+            slot[32..32 + f.data.len].copy_from_slice(f.data.str().as_bytes())
+        }
     }
 }
 fn decode(d: &[u8]) -> Option<Volume> {
@@ -64,15 +73,26 @@ fn decode(d: &[u8]) -> Option<Volume> {
             continue;
         }
         let m = u16::from_le_bytes([slot[2], slot[3]]) as usize;
-        if n > 24 || m > 2048 || slot[1] > 3 {
+        if n > 24 || m > 2048 || slot[1] > 7 {
             return None;
         }
         let name = core::str::from_utf8(&slot[4..4 + n]).ok()?;
-        let data = core::str::from_utf8(&slot[32..32 + m]).ok()?;
+        let mut tmp = [0u8; 2048];
+        let compressed = slot[1] & 4 != 0;
+        let data = if compressed {
+            let n = u16::from_le_bytes([slot[28], slot[29]]) as usize;
+            if crate::codec::expand(slot.get(32..32 + n)?, &mut tmp)? != m {
+                return None;
+            }
+            core::str::from_utf8(&tmp[..m]).ok()?
+        } else {
+            core::str::from_utf8(&slot[32..32 + m]).ok()?
+        };
         if !v.valid(name) {
             return None;
         }
         let f = &mut v.files[i];
+        f.compressed = compressed;
         f.name.set(name);
         f.data.set(data);
         if f.data.len != m || f.name.len != n {
@@ -202,4 +222,31 @@ impl Storage {
             false
         }
     }
+}
+
+#[cfg(user_probe)]
+pub fn tests() {
+    let mut buf = [0u8; SIZE];
+    assert!(crc(b"123456789") == 0xcbf43926);
+    let mut v = Volume::empty();
+    assert!(v.add("../foo", "").is_none());
+    let name = "notes/test";
+    let i = v.add(name, "repeat repeat repeat repeat").unwrap();
+    assert!(v.add(name, "").is_none());
+    v.files[i].compressed = true;
+    v.files[i].locked = true;
+    v.theme = 2;
+    v.installed[0] = false;
+    encode(&v, &mut buf);
+    let recovered = decode(&buf).unwrap();
+    assert!(
+        recovered.files[i].data.str() == v.files[i].data.str()
+            && recovered.theme == 2
+            && recovered.files[i].locked
+            && !recovered.installed[0]
+    );
+    buf[28] = 255;
+    buf[29] = 255;
+    assert!(decode(&buf).is_none());
+    log("VOLUME_UNIT_OK\n")
 }

@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 mod block;
+mod codec;
 mod desk;
 mod fat;
 mod fs;
@@ -49,6 +50,8 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     process::init(&mut screen.pool);
     #[cfg(user_probe)]
     {
+        codec::tests();
+        storage::tests();
         process::probe();
         assert!(process::run(0, "(12+4)*3").str() == "48");
         assert!(process::run(0, "8/0").str().starts_with("Invalid"));

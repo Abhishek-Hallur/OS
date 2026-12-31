@@ -51,6 +51,8 @@ try:
     if 'isolation' in sys.argv:
         wait('FAULTS_CONTAINED')
         wait('USER_OK')
+        wait('CODEC_OK')
+        wait('VOLUME_UNIT_OK')
         assert log.read_text().count('APP_STOP')==3
     if 'run' in sys.argv:
         try:p.wait(600)
