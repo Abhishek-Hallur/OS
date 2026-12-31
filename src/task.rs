@@ -89,4 +89,3 @@ global_asm!(
     "pop rax",
     "iretq"
 );
-

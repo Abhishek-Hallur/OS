@@ -128,7 +128,7 @@ extern "C" {
     fn yield_worker();
     fn fault();
 }
-pub unsafe fn init() {
+pub unsafe fn init(pool: &mut Pool, guard: usize) {
     let t = &mut *(&raw mut TABLES);
     let base = t.0.as_ptr() as u64;
     t.0[0] = base + 4096 + 3;
@@ -138,6 +138,7 @@ pub unsafe fn init() {
     for i in 0..2048 {
         t.0[1024 + i] = ((i as u64) << 21) | 0x83
     }
+    crate::vm::protect(&mut t.0, pool, guard);
     asm!("mov cr3, {}",in(reg)base);
     let cs: u16;
     asm!("mov {0:x},cs",out(reg)cs);

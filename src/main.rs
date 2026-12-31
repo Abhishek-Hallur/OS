@@ -7,6 +7,7 @@ mod hal;
 mod input;
 mod net;
 mod task;
+mod vm;
 use core::arch::asm;
 use hal::*;
 #[panic_handler]
@@ -22,24 +23,28 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
     log("ENTRY\n");
     let mut screen = boot(handle, system);
     log("EXIT\n");
-    init();
+    let guard = screen.pool.alloc(17).unwrap();
+    init(&mut screen.pool, guard);
     log("PAGING\n");
     input::start();
     let mut io = input::Input::new();
-    task::setup(screen.pool.alloc(16).unwrap(), 65536);
+    task::setup(guard + 4096, 65536);
     net::test();
     net::REQUEST.store(1, core::sync::atomic::Ordering::Release);
     let canvas = &mut *(screen.pool.alloc(768).unwrap() as *mut gfx::Canvas);
     let mut ui = desk::Desk::new(screen.ram);
     let mut dirty = true;
+    let mut second = 0;
     let mut first = true;
     let mut timer = false;
     loop {
+        let mut key = false;
         let (x, y) = (io.x, io.y);
         for _ in 0..96 {
             let down = io.down;
             let Some(c) = io.poll() else { break };
             if c != 0 {
+                key = true;
                 ui.key(c);
                 dirty = true
             }
@@ -58,6 +63,13 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
             }
         }
         dirty |= ui.step();
+        let now = ticks() / 100;
+        let clock = second != now;
+        second = now;
+        if !dirty && clock {
+            ui.clock(canvas);
+            canvas.show(&mut screen, 949, 3, 72, 32)
+        }
         if dirty {
             ui.draw(canvas);
             canvas.show(&mut screen, 0, 0, 1024, 768);
@@ -68,8 +80,11 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
         } else if (x, y) != (io.x, io.y) {
             canvas.show(&mut screen, x, y, 12, 21)
         }
-        if dirty || (x, y) != (io.x, io.y) {
+        if clock || dirty || (x, y) != (io.x, io.y) {
             gfx::pointer(&mut screen, io.x, io.y)
+        }
+        if key {
+            log("PRESENT\n")
         }
         dirty = false;
         idle();

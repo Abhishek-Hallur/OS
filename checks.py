@@ -21,7 +21,18 @@ def regression(send,wait):
     time.sleep(.2)
     send('mouse_button 0')
     time.sleep(.3)
+    keys('f10 ret ret ret')
+    snap('network')
+    keys('f9 spc')
+    snap('movie')
+    snap('motion')
+    keys('spc')
+    from PIL import Image,ImageChops
+    box=(250,300,605,436)
+    def clip(name):return Image.open('out/'+name+'.ppm').crop(box)
+    assert ImageChops.difference(clip('movie'),clip('motion')).getbbox()
     trace=Path('out/boot.log').read_text()
+    assert trace.count('ECHO')==4,trace
     for token in ['FILE','Writer','EDIT','Terminal','SHELL','THEME','DESK','Search','Files','CLICK']:
         assert token in trace,(token,trace)
     assert '!' not in trace and 'PANIC' not in trace

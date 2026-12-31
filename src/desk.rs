@@ -336,7 +336,7 @@ impl Desk {
                 8 => match c {
                     32 => self.playing = !self.playing,
                     140 => self.frame = self.frame.saturating_sub(20),
-                    141 => self.frame += 20,
+                    141 => self.frame = (self.frame + 20) % 80,
                     _ => {}
                 },
                 9 => {
@@ -407,6 +407,7 @@ impl Desk {
             } else {
                 let row = ((b - 94).max(0) / 35) as usize;
                 match i {
+                    0 if self.mode != 0 => {}
                     0 if b < 94 => self.key(if a < 120 { b't' } else { b'n' }),
                     0 if b < 374 => {
                         let j = self
@@ -460,12 +461,23 @@ impl Desk {
         self.last = t;
         let update = self.playing && t / 5 != prev / 5;
         if update {
-            self.frame += 1
+            self.frame = (self.frame + t / 5 - prev / 5) % 80
         }
         changed
-            || t / 100 != prev / 100
+            || (t / 100 != prev / 100 && self.windows[6].desk == self.space)
             || prev < self.anim
             || (update && self.windows[8].desk == self.space)
+    }
+    pub fn clock(&self, g: &mut Canvas) {
+        g.rect(949, 3, 72, 32, 10, 0x1a2548, 256);
+        let t = ticks();
+        g.text(
+            955,
+            9,
+            fmt(format_args!("{:02}:{:02}", t / 6000 % 100, t / 100 % 60)).str(),
+            0,
+            WHITE,
+        );
     }
     pub fn draw(&mut self, g: &mut Canvas) {
         let t = ticks();
@@ -489,13 +501,7 @@ impl Desk {
         );
         g.text(771, 9, "Search   F12", 0, WHITE);
         g.text(900, 9, "Alerts", 0, WHITE);
-        g.text(
-            955,
-            9,
-            fmt(format_args!("{:02}:{:02}", t / 6000 % 100, t / 100 % 60)).str(),
-            0,
-            WHITE,
-        );
+        self.clock(g);
         for i in self.order {
             let win = self.windows[i];
             if win.desk != self.space {
@@ -643,6 +649,23 @@ impl Desk {
                     );
                     let mut u = a;
                     let mut v = row(0);
+                    if i == 1 {
+                        let mut col = a;
+                        let mut lines = 0;
+                        for ch in s.bytes().take(pos).chain([0]) {
+                            if col > x + w - 44 {
+                                col = a;
+                                lines += 1
+                            }
+                            if ch == 10 {
+                                col = a;
+                                lines += 1
+                            } else if ch != 0 {
+                                col += advance(ch)
+                            }
+                        }
+                        v -= (lines - 12).max(0) * 21;
+                    }
                     for (j, ch) in s.bytes().chain([0]).enumerate() {
                         if u > x + w - 44 {
                             u = a;
@@ -650,6 +673,15 @@ impl Desk {
                         }
                         if v > y + 375 {
                             break;
+                        }
+                        if v < row(0) {
+                            if ch == 10 {
+                                u = a;
+                                v += 21
+                            } else if ch != 0 {
+                                u += advance(ch)
+                            }
+                            continue;
                         }
                         if j == pos {
                             g.rect(u, v, 2, 19, 0, accent, 256)
@@ -780,23 +812,12 @@ impl Desk {
                     g.text(
                         a,
                         b,
-                        "Alpine dusk    /    Click or Space to play and pause",
+                        "Orbit.y4m    /    Click or Space to play and pause",
                         0,
                         sub,
                     );
                     g.rect(a, row(0), w - 50, 260, 12, 0x182143, 256);
-                    for j in 0..42 {
-                        let h = 18 + ((self.frame as i32 * 3 + j * 14) % 160 - 80).abs();
-                        g.rect(
-                            a + 12 + j * 10,
-                            row(0) + 130 - h,
-                            7,
-                            h * 2,
-                            3,
-                            ACC[j as usize % 10],
-                            256,
-                        )
-                    }
+                    g.movie(x + w / 2 - 216, row(0) + 10, self.frame);
                     g.text(
                         a,
                         y + 395,

@@ -8,18 +8,34 @@ log.write_bytes(b'')
 Path('out/firmware.fd').write_bytes((q/'share/edk2-i386-vars.fd').read_bytes()+(q/'share/edk2-x86_64-code.fd').read_bytes())
 args=[q/'qemu-system-x86_64.exe','-accel','tcg,thread=single','-m','192','-smp','1','-nic','none','-no-reboot','-boot','d','-vga','std','-bios','out/firmware.fd','-cdrom','out/Luma.iso','-debugcon','file:out/boot.log','-monitor','stdio','-serial','none','-display','none']
 if 'debug' in sys.argv: args.extend(['-d','int','-D','out/irq.log'])
-start=time.monotonic()
+if 'small' in sys.argv:args[args.index('192')]='96'
+if 'run' in sys.argv:args[-1]='sdl'
+start=time.perf_counter()
 p=sp.Popen(args,stdin=sp.PIPE,stdout=sp.DEVNULL,creationflags=sp.BELOW_NORMAL_PRIORITY_CLASS)
 def send(s):
     p.stdin.write((s+'\n').encode())
     p.stdin.flush()
 def wait(mark):
     while mark not in log.read_text():
-        if '!' in log.read_text() or p.poll()!=None or time.monotonic()-start>20: raise RuntimeError(log.read_text())
-        time.sleep(.02)
-    return round((time.monotonic()-start)*1000)
+        if '!' in log.read_text() or p.poll()!=None or time.perf_counter()-start>20: raise RuntimeError(log.read_text())
+        time.sleep(.004)
+    return round((time.perf_counter()-start)*1000)
 try:
-    print('entry',wait('ENTRY'),'frame',wait('FRAME'),'timer',wait('TIMER'))
+    entry,frame,timer=wait('ENTRY'),wait('FRAME'),wait('TIMER')
+    print('entry',entry,'frame',frame,'timer',timer)
+    wait('ECHO')
+    if 'run' in sys.argv:
+        try:p.wait(600)
+        except sp.TimeoutExpired:pass
+        sys.exit()
+    if 'bench' in sys.argv:
+        before=time.perf_counter()
+        send('sendkey f3 35')
+        wait('PRESENT')
+        latency=round((time.perf_counter()-before)*1000)
+        with Path('out/bench.csv').open('a') as f:f.write(f"{args[args.index('-m')+1]},{entry},{frame},{frame-entry},{latency}\n")
+        print('latency',latency)
+        sys.exit()
     send('screendump out/desktop.ppm')
     time.sleep(.4)
     if 'test' in sys.argv:
