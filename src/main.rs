@@ -90,6 +90,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     let mut second = 0;
     let mut first = true;
     let mut timer = false;
+    let mut prev_scale = if ui.large() { 2 } else { 1 };
     loop {
         let mut key = false;
         let (x, y) = (io.x, io.y);
@@ -123,11 +124,9 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         let now = ticks() / 100;
         let clock = second != now;
         second = now;
-        if !dirty && clock {
-            ui.clock(&mut canvas);
-            let (cx, cy, cw, ch) = ui.clock_rect();
-            canvas.show(&mut screen, cx, cy, cw, ch)
-        }
+        let scale = if ui.large() { 2 } else { 1 };
+        let moved = (x, y) != (io.x, io.y);
+        let resized = scale != prev_scale;
         if dirty {
             ui.draw(&mut canvas);
             canvas.show(&mut screen, 0, 0, w as i32, h as i32);
@@ -135,12 +134,20 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
                 log("FRAME\n");
                 first = false
             }
-        } else if (x, y) != (io.x, io.y) {
-            canvas.show(&mut screen, x, y, 24, 42)
+        } else {
+            if clock {
+                ui.clock(&mut canvas);
+                let (cx, cy, cw, ch) = ui.clock_rect();
+                canvas.show(&mut screen, cx, cy, cw, ch)
+            }
+            if moved || resized {
+                canvas.show(&mut screen, x, y, 24 * prev_scale, 42 * prev_scale)
+            }
         }
-        if clock || dirty || (x, y) != (io.x, io.y) {
-            gfx::pointer(&mut screen, io.x, io.y, ui.large())
+        if clock || dirty || moved || resized {
+            gfx::pointer(&mut screen, io.x, io.y, scale == 2)
         }
+        prev_scale = scale;
         if key {
             log("PRESENT\n")
         }

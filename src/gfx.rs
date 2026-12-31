@@ -160,21 +160,42 @@ impl Canvas {
         let mut sy = y0;
         for y in 0..dh {
             let sy0 = ((sy >> 16) as usize).min(max_sy);
-            let sy1 = (sy0 + 1).min(max_sy);
             let fy = ((sy & 0xffff) >> 8) as u32;
             let r0 = &WALL[sy0 * row_bytes..sy0 * row_bytes + row_bytes];
-            let r1 = &WALL[sy1 * row_bytes..sy1 * row_bytes + row_bytes];
             let dst = &mut self.pixels[y * dw..y * dw + dw];
 
             let mut sx = x0;
-            for p in dst.iter_mut() {
-                let sx0 = ((sx >> 16) as usize).min(max_sx);
-                let sx1 = (sx0 + 1).min(max_sx);
-                let fx = ((sx & 0xffff) >> 8) as u32;
-                let c0 = mix(sample_rgb(r0, sx0), sample_rgb(r0, sx1), fx);
-                let c1 = mix(sample_rgb(r1, sx0), sample_rgb(r1, sx1), fx);
-                *p = apply_theme(mix(c0, c1, fy), theme);
-                sx += step;
+            if fy == 0 {
+                // Fast path: exact source row hit (no vertical blend)
+                for p in dst.iter_mut() {
+                    let sx0 = ((sx >> 16) as usize).min(max_sx);
+                    let fx = ((sx & 0xffff) >> 8) as u32;
+                    let c = if fx == 0 {
+                        sample_rgb(r0, sx0)
+                    } else {
+                        let sx1 = (sx0 + 1).min(max_sx);
+                        mix(sample_rgb(r0, sx0), sample_rgb(r0, sx1), fx)
+                    };
+                    *p = apply_theme(c, theme);
+                    sx += step;
+                }
+            } else {
+                let sy1 = (sy0 + 1).min(max_sy);
+                let r1 = &WALL[sy1 * row_bytes..sy1 * row_bytes + row_bytes];
+                for p in dst.iter_mut() {
+                    let sx0 = ((sx >> 16) as usize).min(max_sx);
+                    let fx = ((sx & 0xffff) >> 8) as u32;
+                    let c = if fx == 0 {
+                        mix(sample_rgb(r0, sx0), sample_rgb(r1, sx0), fy)
+                    } else {
+                        let sx1 = (sx0 + 1).min(max_sx);
+                        let c0 = mix(sample_rgb(r0, sx0), sample_rgb(r0, sx1), fx);
+                        let c1 = mix(sample_rgb(r1, sx0), sample_rgb(r1, sx1), fx);
+                        mix(c0, c1, fy)
+                    };
+                    *p = apply_theme(c, theme);
+                    sx += step;
+                }
             }
             sy += step;
         }
@@ -583,16 +604,188 @@ impl Canvas {
         w
     }
 
+    /// Frosted glass surface with subtle vertical specular sheen and crisp 1px AA bevel border.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, tint: u32, alpha: u32) {
+        let alpha = alpha.min(256);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let cw = self.w as i32;
+        let ch = self.h as i32;
+        let r = r.clamp(0, w.min(h) / 2);
+        let r_in = (r - 1).max(0);
+        let y_start = y.max(0);
+        let y_end = (y + h).min(ch);
+        let x_start = x.max(0);
+        let x_end = (x + w).min(cw);
+        if y_start >= y_end || x_start >= x_end {
+            return;
+        }
+
+        let mid_y0 = y + r.max(1);
+        let mid_y1 = y + h - r.max(1);
+        let left_end = (x + r).clamp(x_start, x_end);
+        let right_start = (x + w - r).clamp(left_end, x_end);
+        let has_inner = w > 2 && h > 2;
+        let h_u = h.max(1) as u32;
+        let top_shine = mix(tint, WHITE, 52);
+        let bot_shade = mix(tint, 0x050812, 34);
+
+        for v in y_start..y_end {
+            let row_off = (v as usize) * self.w;
+            let rel_y = (v - y) as u32;
+            let row_col = if rel_y * 2 < h_u {
+                let t = ((rel_y * 2 * 256) / h_u).min(256);
+                mix(top_shine, tint, t)
+            } else {
+                let t = (((rel_y * 2 - h_u) * 256) / h_u).min(256);
+                mix(tint, bot_shade, t)
+            };
+            let stroke_a = if rel_y == 0 {
+                68u32
+            } else if rel_y == 1 {
+                50u32
+            } else if rel_y + 1 == h_u {
+                28u32
+            } else {
+                38u32
+            };
+
+            if v >= mid_y0 && v < mid_y1 {
+                if x >= 0 && x < cw {
+                    let p = &mut self.pixels[row_off + x as usize];
+                    *p = mix(*p, WHITE, stroke_a);
+                }
+                if has_inner && alpha != 0 {
+                    let ix0 = (x + 1).max(x_start);
+                    let ix1 = (x + w - 1).min(x_end);
+                    if ix0 < ix1 {
+                        let row = &mut self.pixels[row_off + ix0 as usize..row_off + ix1 as usize];
+                        if alpha == 256 {
+                            row.fill(row_col);
+                        } else {
+                            for p in row.iter_mut() {
+                                *p = mix(*p, row_col, alpha);
+                            }
+                        }
+                    }
+                }
+                let rx = x + w - 1;
+                if rx > x && rx >= 0 && rx < cw {
+                    let p = &mut self.pixels[row_off + rx as usize];
+                    *p = mix(*p, WHITE, stroke_a);
+                }
+            } else {
+                for u in x_start..left_end {
+                    let out_cov = aa_cov(u, v, x, y, w, h, r);
+                    if out_cov == 0 {
+                        continue;
+                    }
+                    let in_cov = if has_inner {
+                        aa_cov(u, v, x + 1, y + 1, w - 2, h - 2, r_in)
+                    } else {
+                        0
+                    };
+                    let p = &mut self.pixels[row_off + u as usize];
+                    if alpha != 0 && in_cov != 0 {
+                        let fa = (alpha * in_cov) >> 8;
+                        if fa != 0 {
+                            *p = if fa == 256 {
+                                row_col
+                            } else {
+                                mix(*p, row_col, fa)
+                            };
+                        }
+                    }
+                    let ring = out_cov.saturating_sub(in_cov);
+                    if ring != 0 {
+                        let sa = (stroke_a * ring) >> 8;
+                        if sa != 0 {
+                            *p = mix(*p, WHITE, sa);
+                        }
+                    }
+                }
+                if left_end < right_start {
+                    let is_edge = v == y || v == y + h - 1;
+                    let row = &mut self.pixels
+                        [row_off + left_end as usize..row_off + right_start as usize];
+                    if is_edge {
+                        for p in row.iter_mut() {
+                            *p = mix(*p, WHITE, stroke_a);
+                        }
+                    } else if alpha == 256 {
+                        row.fill(row_col);
+                    } else if alpha != 0 {
+                        for p in row.iter_mut() {
+                            *p = mix(*p, row_col, alpha);
+                        }
+                    }
+                }
+                for u in right_start..x_end {
+                    let out_cov = aa_cov(u, v, x, y, w, h, r);
+                    if out_cov == 0 {
+                        continue;
+                    }
+                    let in_cov = if has_inner {
+                        aa_cov(u, v, x + 1, y + 1, w - 2, h - 2, r_in)
+                    } else {
+                        0
+                    };
+                    let p = &mut self.pixels[row_off + u as usize];
+                    if alpha != 0 && in_cov != 0 {
+                        let fa = (alpha * in_cov) >> 8;
+                        if fa != 0 {
+                            *p = if fa == 256 {
+                                row_col
+                            } else {
+                                mix(*p, row_col, fa)
+                            };
+                        }
+                    }
+                    let ring = out_cov.saturating_sub(in_cov);
+                    if ring != 0 {
+                        let sa = (stroke_a * ring) >> 8;
+                        if sa != 0 {
+                            *p = mix(*p, WHITE, sa);
+                        }
+                    }
+                }
+            }
+        }
+        if h >= 6 && w > 8 {
+            let hx = x + r.max(2);
+            let hw = w - r.max(2) * 2;
+            if hw > 0 {
+                self.rect(hx, y + 1, hw, 1, 0, WHITE, 24);
+            }
+        }
+    }
+
     pub fn show(&self, s: &mut Screen, x: i32, y: i32, w: i32, h: i32) {
+        self.show_clamped(s, x, y, w, h)
+    }
+
+    /// Bounds-safe dirty-rectangle blit handling negative origins, overflow, and empty rects.
+    pub fn show_clamped(&self, s: &mut Screen, x: i32, y: i32, w: i32, h: i32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
         let mw = self.w.min(s.width) as i32;
         let mh = self.h.min(s.height) as i32;
+        if mw <= 0 || mh <= 0 {
+            return;
+        }
         let a = x.clamp(0, mw) as usize;
-        let b = (x + w).clamp(a as i32, mw) as usize;
+        let b = x.saturating_add(w).clamp(a as i32, mw) as usize;
         if a >= b {
             return;
         }
         let y0 = y.clamp(0, mh) as usize;
-        let y1 = (y + h).clamp(y0 as i32, mh) as usize;
+        let y1 = y.saturating_add(h).clamp(y0 as i32, mh) as usize;
+        if y0 >= y1 {
+            return;
+        }
         for j in y0..y1 {
             let src = &self.pixels[j * self.w + a..j * self.w + b];
             let dst = &mut s.fb[j * s.stride + a..j * s.stride + b];

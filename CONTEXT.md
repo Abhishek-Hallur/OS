@@ -48,6 +48,19 @@ Reviewed these free references at checkpoint `766a43a`. Start with [Writing an O
 
 ## Last verified checkpoint
 
+### Verified Iteration 2 — real window controls, glass bevels, UI toolkit & damage tracking (local, unpushed)
+- `src/gfx.rs`: Integer 16.16 fixed-point bilinear wallpaper scaling fast paths in `Canvas::wall(theme)`, bounds-clamped `Canvas::show_clamped()`, and vertical specular frosted bevel `Canvas::glass()`.
+- `src/desk/ui.rs`, `src/desk.rs`, `src/desk/panels.rs`, `src/desk/files.rs`: Extracted reusable UI toolkit (`card()`, `divider()`, `badge()`, `button()`, `toggle()`); made traffic-light window controls genuinely functional (Red = close, Yellow = minimize to dock preserving state with amber indicator, Green = maximize/restore, resetting cleanly on snap left/right/center); added `theme_accent(dark)`; applied `Canvas::glass()` to top bar, floating dock, Luma Menu, Quick Controls, and Window Overview.
+- `src/main.rs`: Eliminated unnecessary full-screen blits on clock-only/pointer-only updates; tracked `prev_scale` for clean `24*scale x 42*scale` pointer restore with zero trails when toggling large pointer or ticking clock at 1920x1080.
+- Verified builds & tests (no remote push):
+  - `python -B build.py`: exit 0 (`EFI 1252864 ISO 8437760`).
+  - `python -B verify.py`: exit 0 (`d1c7bd3814519508d93d9d289539ac7c7daa21a38e05986255e304ea28dff971`).
+  - `python -B build.py isolation` + `python -B vm.py isolation`: exit 0 (`EFI 1265664`, `ROUNDTRIPS_512`, `CODEC_OK`, `VOLUME_UNIT_OK`, `IPC_OK`, `SYSCALL_OK`, `FAULTS_CONTAINED`, `USER_OK`, `APP_STOP` x3).
+  - `python -B vm.py small test` (96 MiB RAM, `GOP 1920x1080`): exit 0.
+  - `python -B vm.py panels` (`GOP 1920x1080`): exit 0.
+  - `python -B vm.py smp test` (2 CPUs, `GOP 1920x1080`): exit 0 (`AP1_TSS`, `CROSS_IPC_OK`, `AP1_WORK` x4).
+  - Visually inspected all 8 PNG screenshots in `reports/` (`desktop.png`, `night.png`, `writer.png`, `settings.png`, `shell.png`, `alerts.png`, `menu.png`, `controls.png`): crisp glass bevels, high Daylight/Night contrast, zero clipping/overlap, zero pointer trails.
+
 ### Verified 1920x1080 widescreen desktop redesign (local, unpushed)
 - `src/hal.rs`, `src/input.rs`, `src/main.rs`, `art.py`: Smart UEFI GOP mode selection preferring widescreen <= 1920x1080 (`GOP 1920x1080` logged in E9), dynamic `Screen { width, height }` and `Canvas` pool allocation, dynamic pointer bounds starting at center, original 640x360 (16:9) midnight-blue/indigo/soft-violet aurora wave wallpaper (`out/dusk`), and 11 crisp 32x32 glyph masks (`out/glyph`).
 - `src/gfx.rs`: Zero hardcoded 1024/768 constants; cover-fit bilinear wallpaper scaling with 3 themes (Midnight Dusk, Deep Obsidian Dark, Aurora Teal/Slate); anti-aliased rounded rectangles (`rect`/`paint`/`border_rect`) with fast opaque fills; 3-layer soft `shadow()`; exact `FONT` metric `text_width()`.

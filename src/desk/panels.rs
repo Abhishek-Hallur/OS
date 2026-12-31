@@ -39,7 +39,7 @@ impl Inbox {
             if v + 48 > y + h - 14 {
                 break;
             }
-            g.border_rect(x + 18, v, w - 36, 48, 12, BLUE, 26, BLUE, 52);
+            ui::card(g, x + 18, v, w - 36, 48, 12, BLUE, 26, BLUE, 52);
             g.rect(x + 34, v + 20, 8, 8, 4, BLUE, 256);
             let s = self.entries[i].str();
             let max_chars = ((w - 96) / 7).max(20) as usize;
@@ -85,8 +85,7 @@ impl Desk {
         })
     }
     pub(super) fn chrome(&self, g: &mut Canvas) {
-        g.rect(0, 0, self.w, BAR_H, 0, 0x0f1526, 192);
-        g.rect(0, BAR_H - 1, self.w, 1, 0, WHITE, 28);
+        g.glass(0, 0, self.w, BAR_H, 0, 0x0f1526, 196);
         // Active pill highlight for open panels
         if self.panel == 1 {
             g.border_rect(8, 5, 96, 28, 9, WHITE, 30, WHITE, 38);
@@ -263,12 +262,12 @@ impl Desk {
         }
         g.shadow(x, y, w, h, 20);
         let dark = self.vol.theme == 1;
-        let (paper, c, sub, card, stroke, stroke_a) = if dark {
+        let (paper, c, sub, card, _stroke, _stroke_a) = if dark {
             (0x161f36, WHITE, 0xa8b8d6, 0x222f4d, 0x8eaeff, 62)
         } else {
             (0xf6f8fe, INK, MUTED, PALE, 0xffffff, 185)
         };
-        g.border_rect(x, y, w, h, 20, paper, 250, stroke, stroke_a);
+        g.glass(x, y, w, h, 20, paper, if dark { 244 } else { 248 });
         if self.panel == 1 {
             // KDE Plasma-inspired clean launcher
             for j in 0..3 {
@@ -336,24 +335,12 @@ impl Desk {
                 let v = y + 140 + i as i32 * 52;
                 g.text(x + 22, v + 9, label, 1, c);
                 let tx = x + w - 72;
-                g.border_rect(
-                    tx,
-                    v + 7,
-                    52,
-                    28,
-                    14,
-                    if *on { BLUE } else { 0x5c6882 },
-                    256,
-                    WHITE,
-                    28,
-                );
-                g.rect(if *on { tx + 26 } else { tx + 4 }, v + 10, 22, 22, 11, WHITE, 256);
+                ui::toggle(g, tx, v + 7, 52, 28, *on, BLUE);
             }
-            g.border_rect(x + 18, y + 304, w - 36, 44, 12, card, 256, sub, 30);
+            ui::card(g, x + 18, y + 304, w - 36, 44, 12, card, 256, sub, 30);
             g.text(x + 36, y + 315, "All settings", 1, c);
-            let fw = Canvas::text_width("F4", 0) + 14;
-            g.border_rect(x + w - fw - 32, y + 314, fw, 24, 6, paper, 210, sub, 30);
-            g.text(x + w - fw - 25, y + 317, "F4", 0, sub);
+            let fw = Canvas::text_width("F4", 0) + 16;
+            ui::badge(g, x + w - fw - 32, y + 314, 24, "F4", paper, 210, sub, sub, 30);
         } else {
             // Responsive 2-column Window Overview
             g.text(x + 28, y + 24, "Window overview", 2, c);
@@ -466,13 +453,12 @@ impl Desk {
         .enumerate()
         {
             let v = y + 234 + 38 * j as i32;
-            g.border_rect(x + 20, v - 4, w - 40, 32, 9, card, 200, sub, 24);
+            ui::card(g, x + 20, v - 4, w - 40, 32, 9, card, 200, sub, 24);
             g.text(x + 32, v + 2, label, 0, c);
             let tx = x + w - 76;
-            g.border_rect(tx, v, 44, 22, 11, if *on { BLUE } else { 0x67748e }, 256, WHITE, 24);
-            g.rect(if *on { tx + 23 } else { tx + 3 }, v + 3, 16, 16, 8, WHITE, 256);
+            ui::toggle(g, tx, v, 44, 22, *on, BLUE);
         }
-        g.rect(x + 24, y + 318, w - 48, 1, 0, sub, 48);
+        ui::divider(g, x + 24, y + 318, w - 48, sub, 48);
         g.text(x + 24, y + 326, "System services", 1, c);
         for (j, (label, value)) in [
             ("Storage", self.store.status()),

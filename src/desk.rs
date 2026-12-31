@@ -1,5 +1,6 @@
 mod files;
 mod panels;
+mod ui;
 use crate::{fs::*, gfx::*, hal::*};
 use core::fmt::Write;
 pub(super) const BAR_H: i32 = 38;
@@ -17,7 +18,11 @@ struct Window {
     x: i32,
     y: i32,
     w: i32,
+    h: i32,
     desk: usize,
+    maximized: bool,
+    minimized: bool,
+    saved: (i32, i32, i32, i32),
 }
 pub struct Desk {
     pub w: i32,
@@ -74,7 +79,11 @@ impl Desk {
                 x: start_x,
                 y: start_y,
                 w: win_w,
+                h: win_h,
                 desk: 2,
+                maximized: false,
+                minimized: false,
+                saved: (start_x, start_y, win_w, win_h),
             }; 11],
             order: core::array::from_fn(|i| 10 - i),
             space: 0,
@@ -123,6 +132,21 @@ impl Desk {
     }
     pub(super) fn win_h(&self) -> i32 {
         (self.h - 178).clamp(456, 560)
+    }
+    fn win_height(&self, i: usize) -> i32 {
+        if self.windows[i].h > 0 {
+            self.windows[i].h
+        } else {
+            self.win_h()
+        }
+    }
+    pub(super) fn theme_accent(&self, dark: bool) -> u32 {
+        match (self.vol.theme, dark) {
+            (2, false) => 0x1c7c85,
+            (2, true) => 0x5dd4c7,
+            (_, true) => 0x8bb4ff,
+            _ => 0x3458c9,
+        }
     }
     pub(super) fn dock_rect(&self) -> (i32, i32, i32, i32) {
         let dw = 11 * DOCK_STEP + DOCK_PAD * 2;
@@ -182,31 +206,70 @@ impl Desk {
         let win_h = self.win_h();
         let area_h = (self.h - BAR_H - DOCK_H - DOCK_MARGIN - win_h).max(24);
         let w = &mut self.windows[i];
-        if w.desk == 2 {
+        if w.desk == 2 && !w.minimized {
             w.w = default_w;
+            w.h = win_h;
+            w.maximized = false;
             let spread_x = (self.w - w.w - 40).max(1);
             let base_x = ((self.w - w.w) / 2 - 90).max(16);
             w.x = (base_x + (i as i32 * 43) % 181).clamp(12, spread_x + 28);
             let spread_y = (area_h - 12).max(1);
             w.y = (BAR_H + 14 + (i as i32 * 23) % spread_y).clamp(BAR_H + 10, BAR_H + area_h);
+            w.saved = (w.x, w.y, w.w, w.h);
             self.anim = if self.vol.reduced { 0 } else { ticks() + 8 }
         }
+        w.minimized = false;
         w.desk = self.space;
         log(APPS[i]);
         log("\n")
     }
     fn close(&mut self, i: usize) {
         if i < 11 {
-            self.windows[i].desk = 2;
+            let w = &mut self.windows[i];
+            w.desk = 2;
+            w.minimized = false;
+            w.maximized = false;
             if i == 8 {
                 self.playing = false
             }
+        }
+    }
+    fn minimize(&mut self, i: usize) {
+        if i < 11 {
+            let w = &mut self.windows[i];
+            w.desk = 2;
+            w.minimized = true;
+        }
+    }
+    fn toggle_max(&mut self, i: usize) {
+        if i >= 11 {
+            return;
+        }
+        let max_h = (self.h - BAR_H - DOCK_H - DOCK_MARGIN - 20).max(self.win_h());
+        let w = &mut self.windows[i];
+        if w.maximized {
+            let (sx, sy, sw, sh) = w.saved;
+            w.x = sx;
+            w.y = sy;
+            w.w = sw;
+            w.h = sh;
+            w.maximized = false;
+        } else {
+            w.saved = (w.x, w.y, w.w, w.h);
+            w.x = 12;
+            w.y = BAR_H + 10;
+            w.w = (self.w - 24).max(624);
+            w.h = max_h;
+            w.maximized = true;
         }
     }
     pub fn move_to(&mut self, x: i32, y: i32) {
         self.anim = 0;
         let i = self.top();
         if i < 11 {
+            if self.windows[i].maximized {
+                return;
+            }
             let max_y = (self.h - DOCK_H - DOCK_MARGIN - TITLE_H - 12).max(BAR_H + 2);
             let w = &mut self.windows[i];
             w.x = x.clamp(0, (self.w - w.w).max(0));
@@ -221,6 +284,8 @@ impl Desk {
             let win_h = self.win_h();
             let center_y = BAR_H + ((self.h - BAR_H - DOCK_H - DOCK_MARGIN - win_h) / 2).max(14);
             let w = &mut self.windows[i];
+            w.maximized = false;
+            w.h = win_h;
             w.w = if n == 0 { full_w } else { half_w };
             w.x = match n {
                 1 => 10,
@@ -597,11 +662,11 @@ impl Desk {
                 return;
             }
         }
-        let win_h = self.win_h();
         for i in self.order.into_iter().rev() {
             let w = self.windows[i];
+            let wh = self.win_height(i);
             let (a, b) = (x - w.x, y - w.y);
-            if w.desk != self.space || a < 0 || a >= w.w || !(0..win_h).contains(&b) {
+            if w.desk != self.space || a < 0 || a >= w.w || !(0..wh).contains(&b) {
                 continue;
             }
             self.raise(i);
@@ -609,16 +674,16 @@ impl Desk {
                 if (12..34).contains(&a) {
                     self.close(i)
                 } else if (34..56).contains(&a) {
-                    self.snap(1)
+                    self.minimize(i)
                 } else if (56..78).contains(&a) {
-                    self.snap(2)
-                } else {
+                    self.toggle_max(i)
+                } else if !self.windows[i].maximized {
                     self.drag = Some((a, b))
                 }
             } else {
                 let row = ((b - 94).max(0) / 36) as usize;
                 match i {
-                    0 => self.file_click(a, b, w.w, win_h),
+                    0 => self.file_click(a, b, w.w, wh),
                     3 => {
                         if (92..196).contains(&b) && a >= 18 && a < w.w - 18 {
                             let col = ((a - 18) * 3 / (w.w - 36).max(1)).clamp(0, 2) as u8;
@@ -707,13 +772,13 @@ impl Desk {
         g.wall(self.vol.theme);
         self.chrome(g);
         let top_win = self.top();
-        let win_h = self.win_h();
         let dark_global = self.vol.theme == 1;
         for i in self.order {
             let win = self.windows[i];
             if win.desk != self.space {
                 continue;
             }
+            let win_h = self.win_height(i);
             let focused = i == top_win;
             let (x, y, w) = (
                 win.x,
@@ -726,34 +791,33 @@ impl Desk {
                 win.w,
             );
             let dark = dark_global || i == 2;
-            let (bg, c, sub, accent, stroke, stroke_a) = if dark {
+            let accent = self.theme_accent(dark);
+            let (bg, c, sub, stroke, stroke_a) = if dark {
                 (
                     if i == 2 { 0x101524 } else { 0x161c30 },
                     0xf2f5fc,
                     0x9ba9c6,
-                    0x8bb4ff,
-                    if focused { 0x8eaeff } else { 0xffffff },
-                    if focused { 92 } else { 32 },
+                    if focused { accent } else { 0xffffff },
+                    if focused { 108 } else { 32 },
                 )
             } else {
                 (
                     0xf7f9fe,
                     0x172038,
                     0x5b6a88,
-                    0x3458c9,
                     if focused { 0xffffff } else { 0x99a9c9 },
-                    if focused { 190 } else { 70 },
+                    if focused { 195 } else { 70 },
                 )
             };
             g.shadow(x, y, w, win_h, 18);
-            g.border_rect(x, y, w, win_h, 18, bg, 256, stroke, stroke_a);
+            ui::card(g, x, y, w, win_h, 18, bg, 256, stroke, stroke_a);
             // Titlebar surface band
             let title_bg = if dark { 0x1d253d } else { 0xeef2fb };
             g.rect(x + 1, y + 1, w - 2, TITLE_H - 1, 17, title_bg, if focused { 245 } else { 180 });
             // Square off bottom corners of titlebar tint cleanly
             g.rect(x + 1, y + TITLE_H - 16, w - 2, 16, 0, title_bg, if focused { 245 } else { 180 });
-            g.rect(x, y + TITLE_H, w, 1, 0, sub, if dark { 42 } else { 52 });
-            // Window controls (Close / Snap Left / Snap Right)
+            ui::divider(g, x, y + TITLE_H, w, sub, if dark { 42 } else { 52 });
+            // Window controls (Close / Minimize / Maximize-Restore)
             let dots = if focused {
                 [0xff5f57, 0xfebc2e, 0x28c840]
             } else {
@@ -779,19 +843,19 @@ impl Desk {
                 if focused { c } else { sub },
             );
             let desk_tag = if win.desk == 0 { "Desk 01" } else { "Desk 02" };
-            let tag_w = Canvas::text_width(desk_tag, 0);
-            g.border_rect(
-                x + w - tag_w - 28,
+            let tag_w = Canvas::text_width(desk_tag, 0) + 16;
+            ui::badge(
+                g,
+                x + w - tag_w - 12,
                 y + 12,
-                tag_w + 16,
                 24,
-                7,
+                desk_tag,
                 if dark { 0x28324f } else { 0xe2e8f6 },
                 220,
                 sub,
+                sub,
                 28,
             );
-            g.text(x + w - tag_w - 20, y + 15, desk_tag, 0, sub);
 
             let a = x + 24;
             let b = y + TITLE_H + 14;
@@ -860,9 +924,9 @@ impl Desk {
                             u = g.text(u, v, &s[j..j + 1], 0, c)
                         }
                     }
-                    g.rect(x + 18, foot_y - 10, w - 36, 1, 0, sub, 40);
+                    ui::divider(g, x + 18, foot_y - 10, w - 36, sub, 40);
                     if i == 2 {
-                        g.border_rect(x + 18, foot_y - 4, w - 36, 30, 8, 0x1a2238, 256, accent, 55);
+                        ui::card(g, x + 18, foot_y - 4, w - 36, 30, 8, 0x1a2238, 256, accent, 55);
                         g.text(
                             a + 4,
                             foot_y + 1,
@@ -898,7 +962,7 @@ impl Desk {
                     for j in 0..2 {
                         let ry = row(j);
                         let card_bg = if dark { 0x1f2842 } else { 0xedf1fa };
-                        g.border_rect(x + 18, ry - 6, w - 36, 34, 10, card_bg, 256, sub, 28);
+                        ui::card(g, x + 18, ry - 6, w - 36, 34, 10, card_bg, 256, sub, 28);
                         g.text(
                             a + 6,
                             ry,
@@ -917,24 +981,19 @@ impl Desk {
                         } else {
                             "Install"
                         };
-                        g.border_rect(
+                        ui::button(
+                            g,
                             x + w - 102,
                             ry - 2,
                             74,
                             26,
                             8,
+                            act,
                             if self.vol.installed[j] { 0x3b2a3c } else { accent },
                             if self.vol.installed[j] { 190 } else { 245 },
+                            WHITE,
                             sub,
                             24,
-                        );
-                        let aw = Canvas::text_width(act, 0);
-                        g.text(
-                            x + w - 102 + (74 - aw) / 2,
-                            ry + 1,
-                            act,
-                            0,
-                            WHITE,
                         );
                     }
                     g.text(a, foot_y - 26, "Run installed commands in Terminal.", 0, sub);
@@ -1137,7 +1196,7 @@ impl Desk {
         // Floating centered glass dock
         let (dx, dy, dw, dh) = self.dock_rect();
         g.shadow(dx, dy, dw, dh, 24);
-        g.border_rect(dx, dy, dw, dh, 24, 0x141b30, 168, 0xffffff, 52);
+        g.glass(dx, dy, dw, dh, 24, 0x141b30, 174);
         for i in 0..11 {
             let ix = dx + DOCK_PAD + i as i32 * DOCK_STEP + 5;
             let hovered = self.hovered == i;
@@ -1173,6 +1232,8 @@ impl Desk {
                     if active { 0x90beff } else { 0xd0d9ef },
                     256,
                 );
+            } else if self.windows[i].minimized {
+                g.rect(ix + 21, dy + dh - 8, 4, 4, 2, 0xfebc2e, 220);
             }
         }
         self.draw_panel(g);

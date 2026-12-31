@@ -236,7 +236,7 @@ impl Desk {
         }
 
         // Bottom action bar
-        g.rect(x + 16, foot_top - 8, w - 32, 1, 0, sub, 42);
+        ui::divider(g, x + 16, foot_top - 8, w - 32, sub, 42);
         if self.mode != 0 {
             let label = match self.mode {
                 b'd' => "Copy to",
@@ -244,7 +244,7 @@ impl Desk {
                 _ => "New file",
             };
             g.text(x + 20, foot_top + 9, label, 0, sub);
-            g.border_rect(x + 92, foot_top + 2, w - 208, 32, 9, card, 256, accent, 80);
+            ui::card(g, x + 92, foot_top + 2, w - 208, 32, 9, card, 256, accent, 80);
             g.text(
                 x + 104,
                 foot_top + 8,
@@ -252,9 +252,7 @@ impl Desk {
                 0,
                 c,
             );
-            g.border_rect(x + w - 102, foot_top + 2, 86, 33, 10, 0x3864e6, 256, 0x8fb4ff, 95);
-            let aw = Canvas::text_width("Apply", 0);
-            g.text(x + w - 102 + (86 - aw) / 2, foot_top + 8, "Apply", 0, WHITE);
+            ui::button(g, x + w - 102, foot_top + 2, 86, 33, 10, "Apply", 0x3864e6, 256, WHITE, 0x8fb4ff, 95);
         } else if selected {
             let labels = [
                 if self.trash { "Restore" } else { "Open" },
@@ -272,12 +270,14 @@ impl Desk {
                 let u = x + 16 + step * j as i32;
                 let bw = step - 6;
                 let danger = j == 5;
-                g.border_rect(
+                ui::button(
+                    g,
                     u,
                     foot_top + 2,
                     bw,
                     34,
                     10,
+                    label,
                     if danger && dark {
                         0x3a2029
                     } else if danger {
@@ -286,15 +286,6 @@ impl Desk {
                         soft
                     },
                     256,
-                    if danger { 0xd96b78 } else { sub },
-                    if danger { 70 } else { 28 },
-                );
-                let len = Canvas::text_width(label, 0);
-                g.text(
-                    u + (bw - len) / 2,
-                    foot_top + 9,
-                    label,
-                    0,
                     if danger {
                         if dark {
                             0xff9ea3
@@ -304,6 +295,8 @@ impl Desk {
                     } else {
                         accent
                     },
+                    if danger { 0xd96b78 } else { sub },
+                    if danger { 70 } else { 28 },
                 );
             }
         }
