@@ -343,7 +343,7 @@ impl Desk {
                     if c == 32 {
                         self.online = !self.online
                     } else if c == 13 && self.online {
-                        self.packets += 1
+                        crate::net::REQUEST.fetch_add(1, core::sync::atomic::Ordering::Release);
                     }
                 }
                 10 => {
@@ -451,13 +451,21 @@ impl Desk {
     }
     pub fn step(&mut self) -> bool {
         let t = ticks();
+        let replies = crate::net::REPLIES
+            .load(core::sync::atomic::Ordering::Acquire)
+            .saturating_sub(1);
+        let changed = replies != self.packets;
+        self.packets = replies;
         let prev = self.last;
         self.last = t;
         let update = self.playing && t / 5 != prev / 5;
         if update {
             self.frame += 1
         }
-        t / 100 != prev / 100 || prev < self.anim || (update && self.windows[8].desk == self.space)
+        changed
+            || t / 100 != prev / 100
+            || prev < self.anim
+            || (update && self.windows[8].desk == self.space)
     }
     pub fn draw(&mut self, g: &mut Canvas) {
         let t = ticks();

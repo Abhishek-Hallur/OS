@@ -37,6 +37,7 @@ pub struct Screen {
     pub stride: usize,
     pub rgb: bool,
     pub ram: usize,
+    pub pool: Pool,
 }
 static mut MAP: [u64; 16384] = [0; 16384];
 pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
@@ -80,6 +81,7 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         stride: info(8),
         rgb: info(3) == 0,
         ram: 0,
+        pool: Pool { base: 0, pages: 0 },
     };
     let (mut key, mut step, mut ver) = (0, 0, 0);
     let map = (&raw mut MAP).cast::<u64>();
@@ -90,7 +92,12 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
             asm!("cli");
             for i in (0..size / 8).step_by(step / 8) {
                 if *map.add(i) as u32 == 7 {
-                    s.ram += *map.add(i + 3) as usize
+                    let pages = *map.add(i + 3) as usize;
+                    let base = *map.add(i + 1) as usize;
+                    s.ram += pages;
+                    if base >= 0x100000 && base + pages * 4096 <= 1 << 32 && pages > s.pool.pages {
+                        s.pool = Pool { base, pages }
+                    }
                 }
             }
             return s;
@@ -103,19 +110,11 @@ struct Aligned([u64; 3072]);
 static mut TABLES: Aligned = Aligned([0; 3072]);
 static mut IDT: [u128; 256] = [0; 256];
 #[no_mangle]
-static TICKS: AtomicU64 = AtomicU64::new(0);
+pub static TICKS: AtomicU64 = AtomicU64::new(0);
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
 global_asm!(
-    ".global tick",
-    "tick:",
-    "push rax",
-    "inc qword ptr [rip+TICKS]",
-    "mov al,32",
-    "out 32,al",
-    "pop rax",
-    "iretq",
     ".global fault",
     "fault:",
     "mov al,33",
@@ -126,6 +125,7 @@ global_asm!(
 );
 extern "C" {
     fn tick();
+    fn yield_worker();
     fn fault();
 }
 pub unsafe fn init() {
@@ -144,6 +144,8 @@ pub unsafe fn init() {
     for i in 0..256 {
         let a = if i == 32 {
             tick as *const ()
+        } else if i == 129 {
+            yield_worker as *const ()
         } else {
             fault as *const ()
         } as u128;
@@ -170,5 +172,23 @@ pub unsafe fn init() {
     }
 }
 pub fn idle() {
-    unsafe { asm!("sti; hlt; cli") }
+    unsafe { asm!("sti; hlt") }
+}
+
+// Monotonic allocator over the largest suitable EFI conventional region.
+pub struct Pool {
+    base: usize,
+    pages: usize,
+}
+impl Pool {
+    pub fn alloc(&mut self, n: usize) -> Option<usize> {
+        if n == 0 || n > self.pages {
+            return None;
+        }
+        let p = self.base;
+        self.base += 4096 * n;
+        self.pages -= n;
+        unsafe { core::ptr::write_bytes(p as *mut u8, 0, 4096 * n) }
+        Some(p)
+    }
 }

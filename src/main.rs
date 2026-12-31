@@ -5,6 +5,8 @@ mod fs;
 mod gfx;
 mod hal;
 mod input;
+mod net;
+mod task;
 use core::arch::asm;
 use hal::*;
 #[panic_handler]
@@ -14,7 +16,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
         unsafe { asm!("cli; hlt") }
     }
 }
-static mut BUFFER: gfx::Canvas = gfx::Canvas([0; 1024 * 768]);
+
 #[no_mangle]
 unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize {
     log("ENTRY\n");
@@ -24,10 +26,14 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
     log("PAGING\n");
     input::start();
     let mut io = input::Input::new();
-    let canvas = &mut *(&raw mut BUFFER);
+    task::setup(screen.pool.alloc(16).unwrap(), 65536);
+    net::test();
+    net::REQUEST.store(1, core::sync::atomic::Ordering::Release);
+    let canvas = &mut *(screen.pool.alloc(768).unwrap() as *mut gfx::Canvas);
     let mut ui = desk::Desk::new(screen.ram);
     let mut dirty = true;
     let mut first = true;
+    let mut timer = false;
     loop {
         let (x, y) = (io.x, io.y);
         for _ in 0..96 {
@@ -67,7 +73,8 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
         }
         dirty = false;
         idle();
-        if ticks() == 20 {
+        if ticks() >= 20 && !timer {
+            timer = true;
             log("TIMER\n")
         }
     }
