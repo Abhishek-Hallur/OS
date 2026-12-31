@@ -8,6 +8,7 @@ mod fs;
 mod gfx;
 mod hal;
 mod input;
+mod ipc;
 mod media;
 mod net;
 mod process;
@@ -54,6 +55,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     {
         codec::tests();
         storage::tests();
+        ipc::tests();
         process::probe();
         assert!(process::run(0, "(12+4)*3").str() == "48");
         assert!(process::run(0, "8/0").str().starts_with("Invalid"));

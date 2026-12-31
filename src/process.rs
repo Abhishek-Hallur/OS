@@ -165,9 +165,13 @@ pub fn run(id: usize, s: &str) -> Text<96> {
         buf.fill(0);
         buf[..4].copy_from_slice(&(s.len() as u32).to_le_bytes());
         buf[4..4 + s.len()].copy_from_slice(s.as_bytes());
-        crate::services::begin(p.root + 3 * 4096, p.io, p.heap, s.len());
+        if crate::services::begin(id, p.root + 3 * 4096, p.io, p.heap, s.len()).is_err() {
+            log("RUNNER_BUSY\n");
+            result.set("Runner busy");
+            return result;
+        }
         let n = enter_user(p.root, p.entry, BASE + 0x200000 - 40);
-        crate::services::finish();
+        crate::services::finish(id);
         if n <= 96 {
             if let Ok(value) = core::str::from_utf8(&buf[4096..4096 + n]) {
                 result.set(value);

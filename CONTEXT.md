@@ -40,10 +40,16 @@ At this checkpoint the last verified release is `f95edb9`. Local work on IPC, se
 
 ## Last verified checkpoint
 
-- Previous released 0.3 checkpoint (`f95edb9`): ISO SHA-256 `e585fd349bbc0dd2d8dfcf08be40f6593c3e5a62d8e5a6005daecf843a539b42`, median launch to desktop 4.521 s (96 MiB) / 5.447 s (192 MiB), idle host CPU 3.432%.
-- **In-progress checkpoint (not yet committed/pushed):** Added `src/ipc.rs` (8 bounded IPC channel pairs, 4-message FIFO queue, 128-byte payload limit, handle transfer move semantics, cancellation `-125`, peer-close `-32`, bounded timeout `-110`, empty/full `-11`), refactored `src/services.rs` into 4 per-task `TaskContext` slots with an atomic single-caller guard (`ERR_BUSY = -16`), 16-slot generation-checked handle table with access rights, attenuation and close-on-exit (preserving descriptor 3 for `wc`), updated `src/process.rs`, `src/main.rs`, `apps/services.rs`, `apps/probe.rs`, `vm.py` (`wait('IPC_OK')`), `SDK.md`, `ARCHITECTURE.md`, `BUGS.md`, and `AUDIT.md`.
-- Focused test run passed with exit code 0: `build.py`, `verify.py` (EFI verified `b30c7a391834b3d1e1fff67b6d2bb822a801a9e78930184f09ff22eaaef32a71`), `build.py isolation`, `vm.py isolation` (`IPC_OK`, 32x `PROBE_EXIT`, `SYSCALL_OK`, `FAULTS_CONTAINED`, `CALC_EXIT`, `WORDS_EXIT`, `USER_OK`), and `vm.py small test`.
-- Full sequential `python -B validate.py` is currently running; once it exits 0, update `reports/RESULTS.md`, this hash/benchmark section, commit, and push.
+The full sequential validation suite (`python -B validate.py`) completed with exit code 0. Its normal ISO (`out/Luma-0.3.iso`) SHA-256 is `b30c7a391834b3d1e1fff67b6d2bb822a801a9e78930184f09ff22eaaef32a71` (EFI 1,157,120 bytes, ISO 8,437,760 bytes). Median VM launch to desktop was 4,466 ms at 96 MiB (195 ms kernel-to-desktop, 46 ms F3) and 4,409 ms at 192 MiB (188 ms kernel-to-desktop, 42 ms F3). Idle QEMU process averaged 3.125% of one host logical CPU over three 5 s slices. Guest-only idle CPU and resident memory remain unmeasured. No interrupted test at handoff.
+
+Implemented in this checkpoint:
+- `src/ipc.rs`: 8 bounded IPC channel pairs, 4-message FIFO queue per endpoint, 128-byte payload limit, handle transfer move semantics, cancellation (`-125`), peer-close (`-32`), bounded timeout (`-110`), empty/full backpressure (`-11`).
+- `src/services.rs`: 4 per-task `TaskContext` slots with an atomic single-caller guard (`ERR_BUSY = -16`), 16-slot generation-checked handle table with access rights, attenuation (no escalation) and close-on-exit (preserving descriptor 3 for `wc`).
+- `src/process.rs`, `src/main.rs`: wired per-task slot `begin`/`finish`, busy guard handling, and `ipc::tests()` in `user_probe`.
+- `apps/services.rs`, `apps/probe.rs`, `vm.py`: safe SDK wrappers for handles/IPC (ABI ops `10..=15`), ring-3 tests covering rights, backpressure, transfer, cancellation, peer-close and close-on-exit across 32 repeated runs, plus `wait('IPC_OK')` in `vm.py`.
+- Updated `SDK.md`, `ARCHITECTURE.md`, `BUGS.md`, `AUDIT.md`, `PROGRESS.md`, `reports/RESULTS.md`, and `CONTEXT.md`.
+
+Note: [releases/Luma-0.3-iso.zip](releases/Luma-0.3-iso.zip) still contains the previous `f95edb9` release ISO (`e585fd34...`). Do not confuse it with the newly validated `out/Luma-0.3.iso`.
 
 ## Next work package — browser prerequisites (continued)
 

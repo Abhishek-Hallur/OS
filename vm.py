@@ -51,6 +51,7 @@ try:
     wait('ECHO')
     if 'smp' in sys.argv:wait('AP1_WORK')
     if 'isolation' in sys.argv:
+        wait('IPC_OK')
         wait('FAULTS_CONTAINED')
         wait('USER_OK')
         wait('CODEC_OK')

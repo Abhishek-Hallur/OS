@@ -1,8 +1,8 @@
 # Luma 0.3 validation
 
-**Release SHA-256** `e585fd349bbc0dd2d8dfcf08be40f6593c3e5a62d8e5a6005daecf843a539b42`. ISO 8,437,760 bytes. EFI image 1,149,952 bytes. Neither size measures runtime memory. The Windows build environment used Rust 1.100.0 and QEMU 11.1.0. All boots used EDK II with TCG software emulation, one emulation thread, below-normal process priority and no external NIC. Storage tests used dedicated regular files in out. No production or hardware readiness claim.
+**Release SHA-256** `b30c7a391834b3d1e1fff67b6d2bb822a801a9e78930184f09ff22eaaef32a71`. ISO 8,437,760 bytes. EFI image 1,157,120 bytes. Neither size measures runtime memory. The Windows build environment used Rust 1.100.0 and QEMU 11.1.0. All boots used EDK II with TCG software emulation, one emulation thread, below-normal process priority and no external NIC. Storage tests used dedicated regular files in out. No production or hardware readiness claim.
 
-The complete serial validation command returned zero. See the [configuration matrix](hardware.csv), [panel test](panels.log), [quick controls](controls.png) and [overview](overview.png). The isolation image completed 32 probe exits and reported SYSCALL_OK, FAULTS_CONTAINED and USER_OK.
+The complete serial validation command returned zero. See the [configuration matrix](hardware.csv), [panel test](panels.log), [quick controls](controls.png) and [overview](overview.png). The isolation image completed `IPC_OK`, 32 probe exits and reported `SYSCALL_OK`, `FAULTS_CONTAINED` and `USER_OK`.
 
 ## Evidence
 
@@ -13,7 +13,7 @@ The complete serial validation command returned zero. See the [configuration mat
 | [Q35 at 192 MiB](q35.log) | Desktop regression passed on one CPU |
 | [PC at 192 MiB, two vCPUs](smp.log) | Secondary processor started, handled four loopback requests and completed the desktop test |
 | [Fault probe](fault.log) | Separate test image reached IST1 on a deliberate kernel null read and halted |
-| [Isolated process probe](isolation.log) | CRC, compressed data round trips, malformed stream rejection, file path and snapshot tests passed. Three invalid entry points stopped. Calculator and Word Count ran afterward. |
+| [Isolated process probe](isolation.log) | CRC, compressed data round trips, malformed stream rejection, file path and snapshot tests passed. Per-task handle/IPC unit tests (`IPC_OK`) and 32 ring-3 probe exits covering handles, rights, backpressure, transfer, cancellation, peer-close and close-on-exit passed. Three invalid entry points stopped. Calculator and Word Count ran afterward. |
 | [Ring transitions](ring3.log) | Earlier development trace from QEMU debug output shows user CPL 3, fault vectors and INT 80h |
 | [Record](record.log), [remount](remount.log), [recover](recover.log) | Wrote a document in a disposable VM. Checked both CRCs independently. A fresh VM rendered the same text. After changing one byte in the newest test snapshot offline, a third VM selected the older generation and rendered the previous content. |
 
@@ -27,14 +27,14 @@ The desktop suite drives the i8042 input path, creates text and verifies masks f
 
 | Guest RAM | Launch to entry | Launch to desktop | Kernel entry to desktop | F3 to presentation |
 |---|---:|---:|---:|---:|
-| 96 MiB | 4,317 ms | 4,521 ms | 204 ms | 49 ms |
-| 192 MiB | 5,217 ms | 5,447 ms | 230 ms | 62 ms |
+| 96 MiB | 4,271 ms | 4,466 ms | 195 ms | 46 ms |
+| 192 MiB | 4,226 ms | 4,409 ms | 188 ms | 42 ms |
 
 The host polls an E9 trace at a requested 4 ms interval. Launch timing starts before QEMU process creation. Entry occurs before firmware exit. Desktop timing ends after the first canvas copy. The F3 metric includes monitor command delivery and ends on presentation, before animation completion. Individual F3 times ranged from 43 to 66 ms. Host scheduling and emulation introduce variability. These numbers do not measure physical display latency. 96 MiB is a verified guest allocation, not a resident memory measurement or minimum. CPU energy, GPU throughput, long-run storage latency, load balancing and scheduler tails are unmeasured.
 
 Launch to desktop ranged from 4.325 to 5.675 s at 96 MiB and 4.790 to 9.125 s at 192 MiB. These are fresh VM processes. Host caches were not reset.
 
-[Idle sampling](idle.json) measured 3.432% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
+[Idle sampling](idle.json) measured 3.125% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
 
 ## Unsupported and untested
 

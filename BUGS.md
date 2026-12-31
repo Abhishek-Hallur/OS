@@ -4,7 +4,7 @@
 |---|---|---|---|
 | K01 | Blocker | Window manager and most programs share supervisor privileges. An unexpected kernel fault halts the guest. | Independently crash and restart each GUI process with protected IPC. |
 | K02 | Blocker | CPU 1 handles one worker only. No general thread lifecycle or scheduler fairness. | Verify cancellation, wakeup and scheduling latency under controlled contention. |
-| K03 | High | The synchronous command runner has one saved kernel stack context. A nested invocation would be unsafe. | Add per-task entry frames and reject or serialize nested calls. |
+| K03 | Medium | The synchronous command runner now uses per-task contexts with an atomic single-caller guard (`ERR_BUSY`), but still rejects concurrent user dispatch until SMP/interruptible syscall entry is isolated. | Add per-CPU trap frames and test concurrent ring-3 callers across CPUs. |
 | F01 | Blocker | Fixed snapshots lack authenticated ownership, general directories and a migration protocol. | Validate torn writes and upgrades against a copy of each supported format. |
 | F02 | High | Each durable edit rewrites a 23,040-byte body and 512-byte commit sector. Device completion uses bounded polling. | Introduce event-driven completion and explicit durability boundaries without losing acknowledged edits. |
 | F03 | High | Commands recompiled with different bytes can appear removed on an older mounted volume. | Version the catalog and implement authenticated package migration. |

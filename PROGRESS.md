@@ -4,7 +4,7 @@
 
 ## 0.3 checkpoint
 
-Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes the older matrix below. Returning calls and the memory probe landed in c8352c2. Desktop panels and file previews landed in db1bbf1. The [serial suite](reports/RESULTS.md) passed. Next, move saved caller state into task-owned contexts before introducing generation-checked handles and bounded IPC.
+Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes the older matrix below. Returning calls and the memory probe landed in c8352c2. Desktop panels and file previews landed in db1bbf1. Per-task invocation contexts, generation-checked handles, rights attenuation, close-on-exit and bounded IPC channel pairs (ABI ops `10..=15`) are implemented and verified by the full [serial suite](reports/RESULTS.md) (`IPC_OK`, 32x `PROBE_EXIT`, ISO SHA-256 `b30c7a391834b3d1e1fff67b6d2bb822a801a9e78930184f09ff22eaaef32a71`). Next, move to per-CPU trap frames and interruptible wait queues for concurrent user dispatch and real blocking IPC waits.
 
 ## Earlier feature completion matrix
 
