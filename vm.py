@@ -52,9 +52,11 @@ try:
     if 'smp' in sys.argv:
         wait('AP1_TSS')
         wait('CROSS_IPC_OK')
+        wait('AP1_THREAD_OK')
         wait('AP1_WORK')
     if 'isolation' in sys.argv:
         wait('IPC_OK')
+        wait('THREAD_OK')
         wait('FAULTS_CONTAINED')
         wait('USER_OK')
         wait('CODEC_OK')

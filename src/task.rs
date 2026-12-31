@@ -10,19 +10,23 @@ static mut SP: [usize; 2] = [0; 2];
 static mut ACTIVE: usize = 0;
 #[no_mangle]
 unsafe extern "C" fn schedule(sp: usize, irq: usize) -> usize {
-    SP[ACTIVE] = sp;
     if irq != 0 {
         TICKS.fetch_add(1, Relaxed);
     }
-    ACTIVE = if !crate::smp::online()
-        && ACTIVE == 0
-        && net::DONE.load(Acquire) < net::REQUEST.load(Acquire)
-    {
-        1
-    } else {
-        0
-    };
-    SP[ACTIVE]
+    if ACTIVE == 1 {
+        SP[1] = sp;
+        ACTIVE = 0;
+        return SP[0];
+    }
+    if !crate::smp::online() && net::DONE.load(Acquire) < net::REQUEST.load(Acquire) {
+        SP[0] = sp;
+        ACTIVE = 1;
+        return SP[1];
+    }
+    if let Some(next) = crate::sched::preempt(0, sp, irq != 0) {
+        return next;
+    }
+    sp
 }
 pub unsafe fn setup(stack: usize, bytes: usize) {
     let end = stack + bytes - 40; // ABI home space plus sentinel return address

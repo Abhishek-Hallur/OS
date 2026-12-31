@@ -12,6 +12,7 @@ mod ipc;
 mod media;
 mod net;
 mod process;
+mod sched;
 mod segments;
 mod services;
 mod smp;
@@ -52,12 +53,14 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     let h = screen.height;
     let mut io = input::Input::new(w as i32, h as i32);
     task::setup(guard + 4096, 65536);
+    sched::init(&mut screen.pool);
     process::init(&mut screen.pool);
     #[cfg(user_probe)]
     {
         codec::tests();
         storage::tests();
         ipc::tests();
+        sched::tests();
         process::probe();
         assert!(process::run(0, "(12+4)*3").str() == "48");
         assert!(process::run(0, "8/0").str().starts_with("Invalid"));

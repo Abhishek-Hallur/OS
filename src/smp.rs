@@ -159,6 +159,17 @@ pub unsafe fn start(page: usize) {
         crate::ipc::close_endpoint(ch, 1);
         CROSS_CH.store(u32::MAX, Release);
     }
+    // Verify a spawned kernel thread executes on APIC ID 1 and joins cleanly.
+    extern "C" fn ap_thread_probe(seed: usize) -> i32 {
+        let apic_id = (__cpuid(1).ebx >> 24) as i32;
+        apic_id * 100 + seed as i32
+    }
+    if let Ok(tid) = crate::sched::spawn(ap_thread_probe, 7, 1) {
+        notify();
+        if crate::sched::join(tid, 40) == Ok(107) {
+            log("AP1_THREAD_OK\n");
+        }
+    }
 }
 pub fn notify() {
     if online() {
@@ -201,6 +212,8 @@ unsafe extern "C" fn secondary() -> ! {
         } else if net::DONE.load(Acquire) < net::REQUEST.load(Acquire) {
             log("AP1_WORK\n");
             net::service()
+        } else if crate::sched::run_one_ap() {
+            // Executed one ready AP-affine kernel thread; re-check queues immediately.
         } else {
             idle()
         }
