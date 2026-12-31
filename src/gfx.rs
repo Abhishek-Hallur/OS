@@ -118,27 +118,3 @@ pub fn pointer(s: &mut Screen, x: i32, y: i32) {
 pub fn advance(b: u8) -> i32 {
     FONT[(b - 32) as usize * 1153] as i32
 }
-impl Canvas {
-    // Restricted Y4M profile. Accept only fixed-size frames and no frame tags.
-    pub fn movie(&mut self, x: i32, y: i32, n: u64) {
-        let data = include_bytes!("../out/orbit.y4m");
-        let Some(frames) = data.strip_prefix(b"YUV4MPEG2 W144 H80 F20:1 Ip A1:1 Cmono\n") else {
-            return;
-        };
-        let Some(frame) = frames.chunks_exact(6 + 144 * 80).nth((n % 80) as usize) else {
-            return;
-        };
-        let Some(luma) = frame.strip_prefix(b"FRAME\n") else {
-            return;
-        };
-        for (j, row) in luma.chunks_exact(144).enumerate() {
-            for (i, &v) in row.iter().enumerate() {
-                let color = mix(0x080b2a, 0xffe1ac, (v as u32 - 16) * 256 / 219);
-                for d in 0..3 {
-                    let k = (y as usize + 3 * j + d) * 1024 + x as usize + 3 * i;
-                    self.0[k..k + 3].fill(color)
-                }
-            }
-        }
-    }
-}

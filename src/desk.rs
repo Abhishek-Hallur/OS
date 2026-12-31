@@ -17,7 +17,7 @@ pub struct Desk {
     space: usize,
     pub drag: Option<(i32, i32)>,
     hovered: usize,
-    theme: usize,
+
     ram: usize,
     frames: u64,
     last: u64,
@@ -34,10 +34,10 @@ pub struct Desk {
     cmd: Text<48>,
     output: Text<512>,
     notice: Text<64>,
-    enabled: [bool; 11],
+
     playing: bool,
     frame: u64,
-    online: bool,
+
     packets: u64,
 }
 impl Desk {
@@ -55,7 +55,7 @@ impl Desk {
             space: 0,
             drag: None,
             hovered: 11,
-            theme: 0,
+
             ram,
             frames: 0,
             last: 0,
@@ -72,13 +72,15 @@ impl Desk {
             cmd: Text::empty(),
             output: Text::empty(),
             notice: Text::empty(),
-            enabled: [true; 11],
+
             playing: false,
             frame: 0,
-            online: true,
+
             packets: 0,
         };
-        s.windows[0].desk = 0;
+        if s.vol.enabled[0] {
+            s.windows[0].desk = 0;
+        }
         s.output.set("Luma shell   /   Type help for commands.");
         s.notice
             .set(fmt(format_args!("Session started   /   {}", s.store.status())).str());
@@ -95,6 +97,13 @@ impl Desk {
             self.raise(7)
         }
     }
+    fn media(&self) -> Option<crate::media::Bitmaps> {
+        let f = &self.vol.files[self.doc];
+        if f.trash || f.name.len == 0 {
+            return None;
+        }
+        crate::media::Bitmaps::parse(f.data.str())
+    }
     fn top(&self) -> usize {
         self.order
             .iter()
@@ -104,6 +113,11 @@ impl Desk {
             .unwrap_or(11)
     }
     fn raise(&mut self, i: usize) {
+        if !self.vol.enabled[i] {
+            self.notice.set("Enable this app in Software.");
+            self.raise(7);
+            return;
+        }
         if i == 1 && (self.vol.files[self.doc].name.len == 0 || self.vol.files[self.doc].trash) {
             if let Some(j) =
                 (1..=9).find_map(|n| self.vol.add(fmt(format_args!("Note{}.txt", n)).str(), ""))
@@ -115,11 +129,6 @@ impl Desk {
                 self.raise(7);
                 return;
             }
-        }
-        if !self.enabled[i] {
-            self.notice.set("Enable this app in Software.");
-            self.raise(7);
-            return;
         }
         let j = self.order.iter().position(|&n| n == i).unwrap();
         self.order[j..].rotate_left(1);
@@ -166,6 +175,8 @@ impl Desk {
         if self.vol.files[i].trash || self.vol.files[i].name.len == 0 {
             return;
         }
+        self.playing = false;
+        self.frame = 0;
         self.doc = i;
         self.cursor = self.vol.files[i].data.len;
         self.raise(1)
@@ -376,21 +387,28 @@ impl Desk {
                 }
                 3 => {
                     if (49..=51).contains(&c) {
-                        self.theme = (c - 49) as usize;
+                        self.vol.theme = (c - 49) as usize;
                         log("THEME\n")
                     }
                 }
                 7 => self.notice.len = 0,
-                8 => match c {
-                    32 => self.playing = !self.playing,
-                    140 => self.frame = self.frame.saturating_sub(20),
-                    141 => self.frame = (self.frame + 20) % 80,
-                    _ => {}
-                },
+                8 => {
+                    if let Some(m) = self.media() {
+                        match c {
+                            32 if m.frames() > 1 => {
+                                self.playing = !self.playing;
+                                log("PLAYBACK\n")
+                            }
+                            140 => self.frame = self.frame.saturating_sub(1),
+                            141 => self.frame = (self.frame + 1) % m.frames(),
+                            _ => {}
+                        }
+                    }
+                }
                 9 => {
                     if c == 32 {
-                        self.online = !self.online
-                    } else if c == 13 && self.online {
+                        self.vol.online = !self.vol.online
+                    } else if c == 13 && self.vol.online {
                         crate::net::REQUEST.fetch_add(1, core::sync::atomic::Ordering::Release);
                     }
                 }
@@ -405,6 +423,8 @@ impl Desk {
             },
         }
         if self.vol.files[self.doc].name.len == 0 || self.vol.files[self.doc].trash {
+            self.playing = false;
+            self.frame = 0;
             if let Some(j) = self
                 .vol
                 .files
@@ -421,12 +441,11 @@ impl Desk {
     pub fn click(&mut self, x: i32, y: i32) {
         log("CLICK\n");
         if y < 38 {
-            if x > 895 {
-                self.raise(7)
-            } else if x > 720 {
-                self.key(139)
-            } else {
-                self.key(138)
+            match x {
+                15..=200 => self.key(138),
+                760..=875 => self.key(139),
+                890..=946 => self.raise(7),
+                _ => {}
             }
             return;
         }
@@ -456,7 +475,9 @@ impl Desk {
                 let row = ((b - 94).max(0) / 35) as usize;
                 match i {
                     0 if self.mode != 0 => {}
-                    0 if b < 94 => self.key(if a < 120 { b't' } else { b'n' }),
+                    0 if b < 94 && a < 120 => self.key(b't'),
+                    0 if b < 94 && a < 235 && !self.trash => self.key(b'n'),
+                    0 if b < 94 => {}
                     0 if b < 374 => {
                         let j = self
                             .vol
@@ -474,24 +495,24 @@ impl Desk {
                             }
                         }
                     }
-                    3 if row < 3 => self.key(49 + row as u8),
-                    4 if row < 10 => {
+                    3 if b >= 94 && row < 3 => self.key(49 + row as u8),
+                    4 if b >= 94 && row < 10 => {
                         if a > w.w - 98 {
                             self.close(row)
                         } else {
                             self.raise(row)
                         }
                     }
-                    5 if row < 10 && row != 5 && row != 7 => {
-                        self.enabled[row] = !self.enabled[row];
-                        if !self.enabled[row] {
+                    5 if b >= 94 && row < 10 && row != 5 && row != 7 => {
+                        self.vol.enabled[row] = !self.vol.enabled[row];
+                        if !self.vol.enabled[row] {
                             self.close(row)
                         }
                     }
                     7 => self.notice.len = 0,
                     8 => self.key(32),
                     9 => self.key(if b < 165 { 32 } else { 13 }),
-                    10 if b >= 94 => self.launch(row),
+                    10 if b >= 94 && row < 9 => self.launch(row),
                     _ => {}
                 }
             }
@@ -516,9 +537,13 @@ impl Desk {
         self.packets = replies;
         let prev = self.last;
         self.last = t;
-        let update = self.playing && t / 5 != prev / 5;
+        let update = self.playing && t / 25 != prev / 25;
         if update {
-            self.frame = (self.frame + t / 5 - prev / 5) % 80
+            if let Some(m) = self.media() {
+                self.frame = (self.frame + t / 25 - prev / 25) % m.frames()
+            } else {
+                self.playing = false
+            }
         }
         changed
             || (t / 100 != prev / 100 && self.windows[6].desk == self.space)
@@ -539,7 +564,7 @@ impl Desk {
     pub fn draw(&mut self, g: &mut Canvas) {
         let t = ticks();
         self.frames += 1;
-        g.wall(self.theme);
+        g.wall(self.vol.theme);
         g.rect(0, 0, 1024, 38, 0, 0x0c142d, 145);
         for j in 0..3 {
             g.rect(22 + j * 6, 17 - j * 4, 4, 10 + j * 4, 2, WHITE, 256)
@@ -574,7 +599,7 @@ impl Desk {
                     },
                 win.w,
             );
-            let dark = self.theme == 1 || i == 2;
+            let dark = self.vol.theme == 1 || i == 2;
             let (bg, c, sub, accent) = if dark {
                 (0x171c31, WHITE, 0xb1bed8, 0x90caff)
             } else {
@@ -618,7 +643,9 @@ impl Desk {
                         0,
                         accent,
                     );
-                    g.text(a + 110, b, "+ New file", 0, accent);
+                    if !self.trash {
+                        g.text(a + 110, b, "+ New file", 0, accent);
+                    }
                     g.text(x + w - 128, b, self.store.status(), 0, sub);
                     for (k, (j, f)) in self
                         .vol
@@ -793,7 +820,7 @@ impl Desk {
                             256,
                         );
                         g.text(a + 50, row(j), label, 0, c);
-                        if self.theme == j {
+                        if self.vol.theme == j {
                             g.text(x + w - 105, row(j), "Active", 0, accent);
                         }
                     }
@@ -805,7 +832,7 @@ impl Desk {
                         if i == 4 {
                             "Select to focus   /   End closes the window"
                         } else {
-                            "Session components   /   Click to toggle"
+                            "Built-in components   /   Click to toggle"
                         },
                         0,
                         sub,
@@ -819,7 +846,7 @@ impl Desk {
                             if i == 5 {
                                 if j == 5 || j == 7 {
                                     "Required"
-                                } else if self.enabled[j] {
+                                } else if self.vol.enabled[j] {
                                     "Enabled"
                                 } else {
                                     "Disabled"
@@ -870,32 +897,53 @@ impl Desk {
                     );
                 }
                 8 => {
-                    g.text(
-                        a,
-                        b,
-                        "Orbit.y4m    /    Click or Space to play and pause",
-                        0,
-                        sub,
-                    );
-                    g.rect(a, row(0), w - 50, 260, 12, 0x182143, 256);
-                    g.movie(x + w / 2 - 216, row(0) + 10, self.frame);
-                    g.text(
-                        a,
-                        y + 395,
-                        fmt(format_args!(
-                            "Frame {}     /     Left and Right seek",
-                            self.frame
-                        ))
-                        .str(),
-                        0,
-                        c,
-                    );
+                    if let Some(m) = self.media() {
+                        g.text(a, b, self.vol.files[self.doc].name.str(), 1, c);
+                        g.rect(a, row(0), w - 50, 260, 12, 0x182143, 256);
+                        m.draw(g, x + w / 2, row(0) + 130, self.frame);
+                        let action = if m.frames() == 1 {
+                            "Still image"
+                        } else if self.playing {
+                            "Space to pause"
+                        } else {
+                            "Space to play"
+                        };
+                        g.text(
+                            a,
+                            y + 395,
+                            fmt(format_args!(
+                                "{} of {}    /    {}",
+                                self.frame % m.frames() + 1,
+                                m.frames(),
+                                action
+                            ))
+                            .str(),
+                            0,
+                            c,
+                        );
+                    } else {
+                        g.text(a, b, "Open a bitmap in Writer, then return here", 1, c);
+                        g.text(
+                            a,
+                            row(1),
+                            "Supports plain PBM (P1) images up to 128 x 96.",
+                            0,
+                            sub,
+                        );
+                        g.text(
+                            a,
+                            row(2),
+                            "Join frames of equal size for 4 fps playback.",
+                            0,
+                            sub,
+                        );
+                    }
                 }
                 9 => {
                     g.text(
                         a,
                         b,
-                        if self.online {
+                        if self.vol.online {
                             "Loopback up   /   Space to disable"
                         } else {
                             "Loopback down   /   Space to enable"

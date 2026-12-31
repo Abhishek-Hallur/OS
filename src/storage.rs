@@ -20,6 +20,11 @@ fn crc(data: &[u8]) -> u32 {
 }
 fn encode(v: &Volume, d: &mut [u8]) {
     d.fill(0);
+    d[16640] = v.theme as u8;
+    d[16641] = (!v.online) as u8;
+    for i in 0..11 {
+        d[16642 + i] = (!v.enabled[i]) as u8
+    }
     for (f, slot) in v.files.iter().zip(d.chunks_exact_mut(STRIDE)) {
         if f.name.len == 0 {
             continue;
@@ -33,6 +38,14 @@ fn encode(v: &Volume, d: &mut [u8]) {
 }
 fn decode(d: &[u8]) -> Option<Volume> {
     let mut v = Volume::empty();
+    v.theme = d[16640] as usize;
+    if v.theme > 2 {
+        return None;
+    }
+    v.online = d[16641] == 0;
+    for i in 0..10 {
+        v.enabled[i] = matches!(i, 5 | 7) || d[16642 + i] == 0
+    }
     for (i, slot) in d.chunks_exact(STRIDE).take(8).enumerate() {
         let n = slot[0] as usize;
         if n == 0 {

@@ -47,21 +47,3 @@ with (out/'glyph').open('wb') as f:
         if i==10:ring(13,13,9);line(20,20,29,29)
         f.write(im.resize((32,32),Image.Resampling.LANCZOS).tobytes())
 
-# Original silent 4-second loop, YUV4MPEG2 monochrome.
-with (out/'orbit.y4m').open('wb') as f:
-    f.write(b'YUV4MPEG2 W144 H80 F20:1 Ip A1:1 Cmono\n')
-    y,x=np.mgrid[:80,:144]
-    rng=np.random.default_rng(17)
-    stars=rng.random(x.shape)>.99
-    for n in range(80):
-        t=n*np.pi/40
-        luma=20+160*stars+50*np.exp(-np.hypot(x-72,y-40)/27)
-        for k in range(3):
-            a=25+k*18
-            u=x-72
-            v=y-40-.24*u
-            luma+=40*np.exp(-((np.hypot(u,3*v)-a)/1.6)**2)
-            angle=(k+1)*t+k*2
-            luma+=180*np.exp(-((u-a*np.cos(angle))**2+(v-a*np.sin(angle)/3)**2)/10)
-        luma[np.hypot(x-72,y-40)<11]=233
-        f.write(b'FRAME\n'+np.clip(luma,16,235).astype('uint8').tobytes())

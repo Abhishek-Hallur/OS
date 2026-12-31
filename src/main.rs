@@ -7,6 +7,7 @@ mod fs;
 mod gfx;
 mod hal;
 mod input;
+mod media;
 mod net;
 mod process;
 mod segments;
