@@ -21,6 +21,9 @@ try:
     print('entry',wait('ENTRY'),'frame',wait('FRAME'),'timer',wait('TIMER'))
     send('screendump out/desktop.ppm')
     time.sleep(.4)
+    if 'test' in sys.argv:
+        import checks
+        checks.regression(send,wait)
 finally:
     if p.poll()==None:
         send('screendump out/end.ppm')
@@ -29,4 +32,5 @@ finally:
         try:p.wait(2)
         except sp.TimeoutExpired:p.kill()
     print(log.read_text())
+
 

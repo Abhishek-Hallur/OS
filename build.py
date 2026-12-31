@@ -20,6 +20,7 @@ if not (sysroot/'lib/rustlib'/target/'lib').exists():
     with tarfile.open(archive) as t: t.extractall(out,filter='data')
     src=out/pkg['xz_url'].split('/')[-1][:-7]/('rust-std-'+target)/'lib'
     shutil.copytree(src,sysroot/'lib',dirs_exist_ok=True)
+import art
 from PIL import Image,ImageFont,ImageDraw
 with (out/'font').open('wb') as f:
     for size,weight in [(14,580),(17,700),(28,740)]:
@@ -75,3 +76,4 @@ for i,e in enumerate('<>'):put(20+i,0,pack(e+'BBIHxx',1,0,22,1))
 put(22,0,r+record(22,2048,b'\1',2)+record(19,2048,b'BOOT.CAT;1')+record(24,len(fat),b'EFI.IMG;1'))
 (out/'Luma.iso').write_bytes(iso)
 print('EFI',len(data),'ISO',len(iso))
+
