@@ -12,7 +12,7 @@ def _mix(base, color, alpha):
 
 
 def landscape():
-    h, w = 360, 640
+    h, w = 720, 1280
     y, x = np.mgrid[:h, :w].astype(np.float32)
     u = x / (w - 1)
     v = y / (h - 1)

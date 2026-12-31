@@ -28,8 +28,8 @@ fn icon_atlas(scale_pct: usize) -> (&'static [u8], usize) {
     }
 }
 
-const WALL_W: usize = 640;
-const WALL_H: usize = 360;
+const WALL_W: usize = 1280;
+const WALL_H: usize = 720;
 
 pub const WHITE: u32 = 0xffffff;
 // Harmonious midnight-blue / slate / soft-violet / aurora-teal palette
