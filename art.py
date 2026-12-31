@@ -85,29 +85,30 @@ def landscape():
 
 
 landscape()
-with (out/'glyph').open('wb') as f:
-    for i in range(11):
-        im=Image.new('L',(128,128))
-        d=ImageDraw.Draw(im)
-        def line(*p):d.line([v*4 for v in p],255,10,joint='curve')
-        def box(x,y,w,h,c=255):d.rounded_rectangle((x*4,y*4,(x+w)*4,(y+h)*4),8,c)
-        def ring(x,y,r):d.ellipse(((x-r)*4,(y-r)*4,(x+r)*4,(y+r)*4),outline=255,width=10)
-        if i==0:box(3,6,11,8);box(3,9,26,17);d.line((16,48,112,48),60,6)
-        if i==1:box(6,3,20,26);[d.line((40,k,88,k),40,6) for k in (38,58,78)]
-        if i==2:line(4,8,12,16,4,24);line(15,23,27,23)
-        if i==3:
-            for j in (8,16,24):line(4,j,28,j);ring(10 if j!=16 else 22,j,3)
-        if i==4:
-            for j in (7,15,23):box(4,j,5,5);line(13,j+2,28,j+2)
-        if i==5:
-            for a in (4,18):
-                for b in (4,18):box(a,b,10,10)
-        if i==6:line(1,17,8,17,13,5,18,27,23,14,26,17,31,17)
-        if i==7:ring(16,14,9);box(5,16,22,7);box(13,25,6,3)
-        if i==8:d.polygon([(40,14),(40,114),(113,64)],255)
-        if i==9:
-            for a,b in [(16,6),(6,24),(26,24)]:ring(a,b,4)
-            line(13,9,7,20);line(19,9,25,20);line(10,24,22,24)
-        if i==10:ring(13,13,9);line(20,20,29,29)
-        f.write(im.resize((32,32),Image.Resampling.LANCZOS).tobytes())
+for suffix, sz in [('', 32), ('-125', 40), ('-150', 48), ('-200', 64)]:
+    with (out/('glyph'+suffix)).open('wb') as f:
+        for i in range(11):
+            im=Image.new('L',(128,128))
+            d=ImageDraw.Draw(im)
+            def line(*p):d.line([v*4 for v in p],255,10,joint='curve')
+            def box(x,y,w,h,c=255):d.rounded_rectangle((x*4,y*4,(x+w)*4,(y+h)*4),8,c)
+            def ring(x,y,r):d.ellipse(((x-r)*4,(y-r)*4,(x+r)*4,(y+r)*4),outline=255,width=10)
+            if i==0:box(3,6,11,8);box(3,9,26,17);d.line((16,48,112,48),60,6)
+            if i==1:box(6,3,20,26);[d.line((40,k,88,k),40,6) for k in (38,58,78)]
+            if i==2:line(4,8,12,16,4,24);line(15,23,27,23)
+            if i==3:
+                for j in (8,16,24):line(4,j,28,j);ring(10 if j!=16 else 22,j,3)
+            if i==4:
+                for j in (7,15,23):box(4,j,5,5);line(13,j+2,28,j+2)
+            if i==5:
+                for a in (4,18):
+                    for b in (4,18):box(a,b,10,10)
+            if i==6:line(1,17,8,17,13,5,18,27,23,14,26,17,31,17)
+            if i==7:ring(16,14,9);box(5,16,22,7);box(13,25,6,3)
+            if i==8:d.polygon([(40,14),(40,114),(113,64)],255)
+            if i==9:
+                for a,b in [(16,6),(6,24),(26,24)]:ring(a,b,4)
+                line(13,9,7,20);line(19,9,25,20);line(10,24,22,24)
+            if i==10:ring(13,13,9);line(20,20,29,29)
+            f.write(im.resize((sz,sz),Image.Resampling.LANCZOS).tobytes())
 

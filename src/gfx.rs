@@ -2,7 +2,31 @@ use crate::hal::Screen;
 
 const WALL: &[u8] = include_bytes!("../out/dusk");
 const FONT: &[u8] = include_bytes!("../out/font");
+const FONT_125: &[u8] = include_bytes!("../out/font-125");
+const FONT_150: &[u8] = include_bytes!("../out/font-150");
+const FONT_200: &[u8] = include_bytes!("../out/font-200");
 const ICON: &[u8] = include_bytes!("../out/glyph");
+const ICON_125: &[u8] = include_bytes!("../out/glyph-125");
+const ICON_150: &[u8] = include_bytes!("../out/glyph-150");
+const ICON_200: &[u8] = include_bytes!("../out/glyph-200");
+
+fn font_atlas(scale_pct: usize) -> (&'static [u8], usize, usize) {
+    match scale_pct {
+        0..=112 => (FONT, 32, 36),
+        113..=137 => (FONT_125, 32, 38),
+        138..=174 => (FONT_150, 36, 44),
+        _ => (FONT_200, 48, 56),
+    }
+}
+
+fn icon_atlas(scale_pct: usize) -> (&'static [u8], usize) {
+    match scale_pct {
+        0..=112 => (ICON, 32),
+        113..=137 => (ICON_125, 40),
+        138..=174 => (ICON_150, 48),
+        _ => (ICON_200, 64),
+    }
+}
 
 const WALL_W: usize = 640;
 const WALL_H: usize = 360;
@@ -583,6 +607,25 @@ impl Canvas {
         }
     }
 
+    fn mask_sized(&mut self, x: i32, y: i32, mw: usize, c: u32, data: &[u8]) {
+        let cw = self.w as i32;
+        let ch = self.h as i32;
+        for (j, row) in data.chunks_exact(mw).enumerate() {
+            let v = y + j as i32;
+            if v < 0 || v >= ch {
+                continue;
+            }
+            let row_off = (v as usize) * self.w;
+            for (i, &t) in row.iter().enumerate() {
+                let u = x + i as i32;
+                if t != 0 && u >= 0 && u < cw {
+                    let p = &mut self.pixels[row_off + u as usize];
+                    *p = mix(*p, c, t as u32 + 1);
+                }
+            }
+        }
+    }
+
     pub fn icon(&mut self, x: i32, y: i32, i: usize) {
         let sc = self.scale_pct.max(100);
         let sz = (46 * sc as i32 + 50) / 100;
@@ -591,90 +634,24 @@ impl Canvas {
 
     pub fn icon_scaled(&mut self, x: i32, y: i32, i: usize, size: i32) {
         let idx = i % ACC.len();
-        let sz = size.max(16);
+        let (atlas, isz) = icon_atlas(self.scale_pct);
+        let sz = size.max(isz as i32);
         let r = (sz * 12 / 46).max(4);
         self.border_rect(x, y, sz, sz, r, ACC[idx], 256, WHITE, 46);
         self.rect(x + 1, y + 1, sz - 2, (sz - 2) / 2, (r - 2).max(2), WHITE, 24);
-        let pad = (sz * 7 / 46).max(2);
-        let dst = sz - pad * 2;
-        self.mask_scaled(
-            x + pad,
-            y + pad,
-            32,
-            32,
-            dst,
-            dst,
-            WHITE,
-            &ICON[idx * 1024..][..1024],
-        );
-    }
-
-    fn mask_scaled(
-        &mut self,
-        x: i32,
-        y: i32,
-        sw: usize,
-        sh: usize,
-        dw: i32,
-        dh: i32,
-        c: u32,
-        data: &[u8],
-    ) {
-        if dw <= 0 || dh <= 0 || sw == 0 || sh == 0 {
-            return;
-        }
-        let cw = self.w as i32;
-        let ch = self.h as i32;
-        let y0 = y.max(0);
-        let y1 = (y + dh).min(ch);
-        let x0 = x.max(0);
-        let x1 = (x + dw).min(cw);
-        if y0 >= y1 || x0 >= x1 {
-            return;
-        }
-        let sx_step = ((sw - 1) << 16) / (dw.max(2) as usize - 1);
-        let sy_step = ((sh - 1) << 16) / (dh.max(2) as usize - 1);
-        for v in y0..y1 {
-            let sy_fp = ((v - y) as usize) * sy_step;
-            let sy = (sy_fp >> 16).min(sh - 1);
-            let sy1 = (sy + 1).min(sh - 1);
-            let fy = sy_fp & 0xffff;
-            let r0 = &data[sy * sw..(sy + 1) * sw];
-            let r1 = &data[sy1 * sw..(sy1 + 1) * sw];
-            let row_off = (v as usize) * self.w;
-            for u in x0..x1 {
-                let sx_fp = ((u - x) as usize) * sx_step;
-                let sx = (sx_fp >> 16).min(sw - 1);
-                let sx1 = (sx + 1).min(sw - 1);
-                let fx = sx_fp & 0xffff;
-                let top = ((r0[sx] as usize * (65536 - fx) + r0[sx1] as usize * fx) >> 16) as usize;
-                let bot = ((r1[sx] as usize * (65536 - fx) + r1[sx1] as usize * fx) >> 16) as usize;
-                let a = (top * (65536 - fy) + bot * fy) >> 16;
-                if a != 0 {
-                    let p = &mut self.pixels[row_off + u as usize];
-                    *p = mix(*p, c, (a as u32 + 1).min(256));
-                }
-            }
-        }
+        let pad = (sz - isz as i32) / 2;
+        let bytes = isz * isz;
+        self.mask_sized(x + pad, y + pad, isz, WHITE, &atlas[idx * bytes..][..bytes]);
     }
 
     pub fn text(&mut self, mut x: i32, y: i32, s: &str, z: usize, c: u32) -> i32 {
         let z = z.min(2);
-        let sc = self.scale_pct.max(100);
-        if sc <= 100 {
-            for b in s.bytes() {
-                let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * 1153;
-                self.mask(x, y, c, &FONT[k + 1..k + 1153]);
-                x += FONT[k] as i32;
-            }
-            return x;
-        }
-        let dw = (32 * sc as i32 + 50) / 100;
-        let dh = (36 * sc as i32 + 50) / 100;
+        let (atlas, cw, ch) = font_atlas(self.scale_pct);
+        let stride = 1 + cw * ch;
         for b in s.bytes() {
-            let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * 1153;
-            self.mask_scaled(x, y, 32, 36, dw, dh, c, &FONT[k + 1..k + 1153]);
-            x += ((FONT[k] as i32) * sc as i32 + 50) / 100;
+            let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * stride;
+            self.mask_sized(x, y, cw, c, &atlas[k + 1..k + stride]);
+            x += atlas[k] as i32;
         }
         x
     }
@@ -690,8 +667,15 @@ impl Canvas {
     }
 
     pub fn text_width_scaled(s: &str, z: usize, scale_pct: usize) -> i32 {
-        let sc = scale_pct.max(100) as i32;
-        (Self::text_width(s, z) * sc + 50) / 100
+        let z = z.min(2);
+        let (atlas, cw, ch) = font_atlas(scale_pct);
+        let stride = 1 + cw * ch;
+        let mut w = 0i32;
+        for b in s.bytes() {
+            let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * stride;
+            w += atlas[k] as i32;
+        }
+        w
     }
 
     /// Frosted glass surface with subtle vertical specular sheen and crisp 1px AA bevel border.

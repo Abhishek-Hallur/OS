@@ -23,14 +23,20 @@ if not (sysroot/'lib/rustlib'/target/'lib').exists():
 import art,seed
 seed.generate()
 from PIL import Image,ImageFont,ImageDraw
-with (out/'font').open('wb') as f:
-    for size,weight in [(14,580),(17,700),(23,730)]:
-        font=ImageFont.truetype('assets/Manrope.ttf',size)
-        font.set_variation_by_axes([weight])
-        for c in map(chr,range(32,127)):
-            im=Image.new('L',(32,36))
-            ImageDraw.Draw(im).text((1,size+1),c,font=font,anchor='ls',fill=255)
-            f.write(bytes([round(font.getlength(c))])+im.tobytes())
+for suffix, cw, ch, sizes in [
+    ('', 32, 36, [(14,580),(17,700),(23,730)]),
+    ('-125', 32, 38, [(18,580),(21,700),(29,730)]),
+    ('-150', 36, 44, [(21,580),(26,700),(35,730)]),
+    ('-200', 48, 56, [(28,580),(34,700),(46,730)]),
+]:
+    with (out/('font'+suffix)).open('wb') as f:
+        for size,weight in sizes:
+            font=ImageFont.truetype('assets/Manrope.ttf',size)
+            font.set_variation_by_axes([weight])
+            for c in map(chr,range(32,127)):
+                im=Image.new('L',(cw,ch))
+                ImageDraw.Draw(im).text((1,size+1),c,font=font,anchor='ls',fill=255)
+                f.write(bytes([round(font.getlength(c))])+im.tobytes())
 # Compile standalone PE32+ processes. They have no EFI calls, imports or runtime.
 for name in ['calc','words','writer']+(['probe'] if 'isolation' in sys.argv else []):
     sp.run([rust/'bin/rustc.exe','--edition=2021','--target',target,'--sysroot',sysroot,
