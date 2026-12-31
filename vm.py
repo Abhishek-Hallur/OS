@@ -8,6 +8,7 @@ log.write_bytes(b'')
 Path('out/firmware.fd').write_bytes((q/'share/edk2-i386-vars.fd').read_bytes()+(q/'share/edk2-x86_64-code.fd').read_bytes())
 args=[q/'qemu-system-x86_64.exe','-accel','tcg,thread=single','-m','192','-smp','1','-nic','none','-no-reboot','-boot','d','-vga','std','-bios','out/firmware.fd','-cdrom','out/Luma.iso','-debugcon','file:out/boot.log','-monitor','stdio','-serial','none','-display','none']
 if 'fault' in sys.argv:args[args.index('out/Luma.iso')]='out/Fault.iso'
+if 'isolation' in sys.argv:args[args.index('out/Luma.iso')]='out/Isolation.iso'
 if 'q35' in sys.argv:args.extend(['-machine','q35'])
 if 'debug' in sys.argv: args.extend(['-d','int','-D','out/irq.log'])
 if 'small' in sys.argv:args[args.index('192')]='96'
@@ -29,6 +30,10 @@ try:
     entry,frame,timer=wait('ENTRY'),wait('FRAME'),wait('TIMER')
     print('entry',entry,'frame',frame,'timer',timer)
     wait('ECHO')
+    if 'isolation' in sys.argv:
+        wait('FAULTS_CONTAINED')
+        wait('USER_OK')
+        assert log.read_text().count('APP_STOP')==3
     if 'run' in sys.argv:
         try:p.wait(600)
         except sp.TimeoutExpired:pass

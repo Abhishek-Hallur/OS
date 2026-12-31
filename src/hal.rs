@@ -140,11 +140,17 @@ pub unsafe fn init(pool: &mut Pool, guard: usize) {
     }
     crate::vm::protect(&mut t.0, pool, guard);
     asm!("mov cr3, {}",in(reg)base);
-    crate::segments::install(pool.alloc(4).unwrap());
+    crate::segments::install(pool.alloc(4).unwrap(), pool.alloc(8).unwrap() + 32768);
     let cs: u16;
     asm!("mov {0:x},cs",out(reg)cs);
     for i in 0..256 {
-        let a = if i == 14 {
+        let a = if i == 128 {
+            crate::process::user_exit as *const ()
+        } else if i == 6 || i == 0 {
+            crate::process::invalid_instruction as *const ()
+        } else if i == 13 {
+            crate::process::protection_fault as *const ()
+        } else if i == 14 {
             crate::segments::page_fault as *const ()
         } else if i == 32 {
             tick as *const ()
@@ -155,7 +161,13 @@ pub unsafe fn init(pool: &mut Pool, guard: usize) {
         } as u128;
         IDT[i] = (a & 65535)
             | ((cs as u128) << 16)
-            | ((if i < 32 { 0x8e01u128 } else { 0x8e00 }) << 32)
+            | ((if i < 32 {
+                0x8e01u128
+            } else if i == 128 {
+                0xee00
+            } else {
+                0x8e00
+            }) << 32)
             | ((a & !65535) << 32);
     }
     let desc = [4095u64 | ((&raw const IDT as u64) << 16), 0];

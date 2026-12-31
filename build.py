@@ -31,9 +31,19 @@ with (out/'font').open('wb') as f:
             im=Image.new('L',(32,36))
             ImageDraw.Draw(im).text((1,size+1),c,font=font,anchor='ls',fill=255)
             f.write(bytes([round(font.getlength(c))])+im.tobytes())
+# Compile standalone PE32+ processes. They have no EFI calls, imports or runtime.
+for name in ['calc','words']:
+    sp.run([rust/'bin/rustc.exe','--edition=2021','--target',target,'--sysroot',sysroot,
+        '-C','linker='+str(rust/'lib/rustlib'/host/'bin/rust-lld.exe'),
+        '-C','opt-level=s','-C','panic=abort','-C','lto=fat','-C','codegen-units=1',
+        '-C','link-arg=/timestamp:0','-C','link-arg=/entry:app_entry',
+        '-C','link-arg=/subsystem:native','-C','link-arg=/base:0x100000000',
+        '-C','link-arg=/fixed','-C','link-arg=/debug:none',
+        f'apps/{name}.rs','-o',out/(name+'.exe')],check=True)
+userprobe='isolation' in sys.argv
 probe='fault' in sys.argv
-efi=out/('FAULT.EFI' if probe else 'BOOTX64.EFI')
-sp.run([rust/'bin/rustc.exe',*(['--cfg','fault_probe'] if probe else []),'--edition=2021','--target',target,'--sysroot',sysroot,
+efi=out/('FAULT.EFI' if probe else 'USERTEST.EFI' if userprobe else 'BOOTX64.EFI')
+sp.run([rust/'bin/rustc.exe',*(['--cfg','fault_probe'] if probe else ['--cfg','user_probe'] if userprobe else []),'--edition=2021','--target',target,'--sysroot',sysroot,
         '-C','linker='+str(rust/'lib/rustlib'/host/'bin/rust-lld.exe'),
         '-C','opt-level=3','-C','panic=abort','-C','lto=fat','-C','codegen-units=1',
         '-C','link-arg=/timestamp:0','src/main.rs','-o',efi],check=True)
@@ -82,6 +92,6 @@ pack_into('<H',v,28,-sum(unpack('<16H',v))&65535)
 put(19,0,v+pack('<B5xHI',136,16384,24))
 for i,e in enumerate('<>'):put(20+i,0,pack(e+'BBIHxx',1,0,22,1))
 put(22,0,r+record(22,2048,b'\1',2)+record(19,2048,b'BOOT.CAT;1')+record(24,len(fat),b'EFI.IMG;1'))
-(out/('Fault.iso' if probe else 'Luma.iso')).write_bytes(iso)
+(out/('Fault.iso' if probe else 'Isolation.iso' if userprobe else 'Luma.iso')).write_bytes(iso)
 print('EFI',len(data),'ISO',len(iso))
 

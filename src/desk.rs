@@ -260,7 +260,9 @@ impl Desk {
         let o = &mut self.output;
         o.len = 0;
         match op{
-        "help"=>o.set("ls    cat NAME    touch NAME    edit NAME\necho TEXT    uptime    mem    ps    clear"),
+        "calc"=>o.set(crate::process::run(0,arg).str()),
+        "wc"=>if let Some(i)=self.vol.find(arg).filter(|&i|!self.vol.files[i].trash){o.set(crate::process::run(1,self.vol.files[i].data.str()).str())}else{o.set("File unavailable")},
+        "help"=>o.set("calc EXPR    wc NAME\nls    cat NAME    touch NAME    edit NAME\necho TEXT    uptime    mem    ps    clear"),
         "ls"=>for f in &self.vol.files{if !f.trash && f.name.len>0{let _=writeln!(o,"{}",f.name.str());}},
         "echo"=>o.set(arg),
         "mem"=>{let _=write!(o,"{} KiB conventional at handoff",self.ram*4);},

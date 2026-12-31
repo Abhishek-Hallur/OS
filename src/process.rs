@@ -1,0 +1,269 @@
+//! Fixed-capacity, synchronous process runner. Only the bundled PE files
+//! can be launched. Each gets its own page tables, image, stack and mailboxes.
+use crate::{
+    fs::Text,
+    hal::{log, Pool},
+};
+use core::arch::{asm, global_asm};
+const BASE: usize = 1 << 32;
+const NX: u64 = 1 << 63;
+const CALC: &[u8] = include_bytes!("../out/calc.exe");
+const WORDS: &[u8] = include_bytes!("../out/words.exe");
+#[derive(Clone, Copy)]
+struct Process {
+    root: usize,
+    entry: usize,
+    io: usize,
+}
+static mut APPS: [Option<Process>; 2] = [None; 2];
+#[no_mangle]
+static mut KERNEL_SP: usize = 0;
+#[no_mangle]
+static mut BUDGET: u32 = 0;
+unsafe fn map(table: usize, i: usize, value: u64) {
+    assert!(i < 512);
+    (table as *mut u64).add(i).write(value)
+}
+unsafe fn load(pool: &mut Pool, image: &[u8]) -> Option<Process> {
+    let u16at = |i: usize| Some(u16::from_le_bytes(image.get(i..i + 2)?.try_into().ok()?) as usize);
+    let u32at = |i: usize| Some(u32::from_le_bytes(image.get(i..i + 4)?.try_into().ok()?) as usize);
+    let pe = u32at(60)?;
+    let opt = pe + 24;
+    let entry = u32at(opt + 16)?;
+    if u16at(0)? != 0x5a4d
+        || u32at(pe)? != 0x4550
+        || u16at(pe + 4)? != 0x8664
+        || u16at(opt)? != 0x20b
+        || u32at(opt + 24)? != 0
+        || u32at(opt + 28)? != 1
+        || u32at(opt + 32)? != 4096
+        || u16at(opt + 68)? != 1
+        || u32at(opt + 120)? != 0
+    {
+        return None;
+    }
+    let root = pool.alloc(4)?;
+    let pdpt = root + 4096;
+    let pd = pdpt + 4096;
+    let pt = pd + 4096;
+    let kernel: usize;
+    asm!("mov {},cr3",out(reg)kernel);
+    let supervisor = (*(kernel as *const usize) & !4095) as *const u64;
+    map(root, 0, pdpt as u64 | 7);
+    for i in 0..4 {
+        map(pdpt, i, supervisor.add(i).read() & !4)
+    }
+    map(pdpt, 4, pd as u64 | 7);
+    map(pd, 0, pt as u64 | 7);
+    let mut executable = false;
+    for n in 0..u16at(pe + 6)? {
+        let section = opt + u16at(pe + 20)? + n * 40;
+        let size = u32at(section + 8)?;
+        let addr = u32at(section + 12)?;
+        let raw = u32at(section + 16)?;
+        let at = u32at(section + 20)?;
+        let flags = u32at(section + 36)?;
+        if addr < 4096
+            || addr % 4096 != 0
+            || size == 0
+            || addr + size > 0x100000
+            || flags & 0x80000000 != 0
+        {
+            return None;
+        }
+        let bytes = image.get(at..at + raw.min(size))?;
+        let code = flags & 0x20000000 != 0;
+        if code && (addr..addr + size).contains(&entry) {
+            executable = true
+        }
+        let pages = size.div_ceil(4096);
+        let phys = pool.alloc(pages)?;
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), phys as *mut u8, bytes.len());
+        for i in 0..pages {
+            let index = addr / 4096 + i;
+            if (pt as *const u64).add(index).read() != 0 {
+                return None;
+            }
+            map(
+                pt,
+                index,
+                (phys + i * 4096) as u64 | 5 | if code { 0 } else { NX },
+            )
+        }
+    }
+    if !executable {
+        return None;
+    }
+    let io = pool.alloc(10)?;
+    map(pt, 256, io as u64 | 5 | NX);
+    map(pt, 257, (io + 4096) as u64 | 7 | NX);
+    for i in 0..8 {
+        map(pt, 504 + i, (io + 8192 + i * 4096) as u64 | 7 | NX)
+    }
+    Some(Process {
+        root,
+        entry: BASE + entry,
+        io,
+    })
+}
+pub unsafe fn init(pool: &mut Pool) {
+    APPS[0] = Some(load(pool, CALC).expect("calculator image"));
+    APPS[1] = Some(load(pool, WORDS).expect("words image"));
+    log("PE_LOADED\n");
+}
+extern "C" {
+    fn enter_user(root: usize, ip: usize, stack: usize) -> usize;
+    pub fn user_exit();
+    pub fn invalid_instruction();
+    pub fn protection_fault();
+}
+pub fn run(id: usize, s: &str) -> Text<96> {
+    let mut result = Text::empty();
+    let p = unsafe { APPS[id].unwrap() };
+    if s.len() > 4092 {
+        result.set("Input too long");
+        return result;
+    }
+    unsafe {
+        let buf = core::slice::from_raw_parts_mut(p.io as *mut u8, 40960);
+        buf.fill(0);
+        buf[..4].copy_from_slice(&(s.len() as u32).to_le_bytes());
+        buf[4..4 + s.len()].copy_from_slice(s.as_bytes());
+        let n = enter_user(p.root, p.entry, BASE + 0x200000 - 40);
+        if n <= 96 {
+            if let Ok(value) = core::str::from_utf8(&buf[4096..4096 + n]) {
+                result.set(value);
+                log(if id == 0 {
+                    "CALC_EXIT\n"
+                } else {
+                    "WORDS_EXIT\n"
+                });
+                return result;
+            }
+        }
+        log("APP_STOP\n");
+        result.set("Process stopped");
+    }
+    result
+}
+// Win64 caller. Save callee registers, original IF, CR3 and FP state.
+// A user transition can only complete on the calling CPU. INT 80h returns
+// a byte count in RDX, never a user-selected kernel pointer.
+global_asm!(
+    ".global enter_user",
+    "enter_user:",
+    "pushfq",
+    "cli",
+    "push rbx",
+    "push rbp",
+    "push rsi",
+    "push rdi",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov rax,cr3",
+    "push rax",
+    "sub rsp,520",
+    "fxsave64 [rsp]",
+    "mov [rip+KERNEL_SP],rsp",
+    "mov dword ptr [rip+BUDGET],12",
+    "mov cr3,rcx",
+    "push 43",
+    "push r8",
+    "push 514",
+    "push 51",
+    "push rdx",
+    "mov ax,43",
+    "mov ds,ax",
+    "mov es,ax",
+    "xor eax,eax",
+    "xor ebx,ebx",
+    "xor ecx,ecx",
+    "xor edx,edx",
+    "xor edi,edi",
+    "xor esi,esi",
+    "xor ebp,ebp",
+    "xor r8d,r8d",
+    "xor r9d,r9d",
+    "xor r10d,r10d",
+    "xor r11d,r11d",
+    "xor r12d,r12d",
+    "xor r13d,r13d",
+    "xor r14d,r14d",
+    "xor r15d,r15d",
+    "fninit",
+    "pxor xmm0,xmm0",
+    "pxor xmm1,xmm1",
+    "pxor xmm2,xmm2",
+    "pxor xmm3,xmm3",
+    "pxor xmm4,xmm4",
+    "pxor xmm5,xmm5",
+    "pxor xmm6,xmm6",
+    "pxor xmm7,xmm7",
+    "pxor xmm8,xmm8",
+    "pxor xmm9,xmm9",
+    "pxor xmm10,xmm10",
+    "pxor xmm11,xmm11",
+    "pxor xmm12,xmm12",
+    "pxor xmm13,xmm13",
+    "pxor xmm14,xmm14",
+    "pxor xmm15,xmm15",
+    "iretq",
+    ".global user_exit",
+    "user_exit:",
+    "test byte ptr [rsp+8],3",
+    "jz fault",
+    "cmp rax,1",
+    "jne user_abort",
+    "mov rax,rdx",
+    "jmp user_resume",
+    ".global invalid_instruction",
+    "invalid_instruction:",
+    "test byte ptr [rsp+8],3",
+    "jz fault",
+    "jmp user_abort",
+    ".global protection_fault",
+    "protection_fault:",
+    "test byte ptr [rsp+16],3",
+    "jz fault",
+    ".global user_abort",
+    "user_abort:",
+    "mov rax,-1",
+    "user_resume:",
+    "cld",
+    "mov dx,16",
+    "mov ds,dx",
+    "mov es,dx",
+    "mov ss,dx",
+    "mov rsp,[rip+KERNEL_SP]",
+    "mov qword ptr [rip+KERNEL_SP],0",
+    "fxrstor64 [rsp]",
+    "add rsp,520",
+    "pop rcx",
+    "mov cr3,rcx",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rdi",
+    "pop rsi",
+    "pop rbp",
+    "pop rbx",
+    "popfq",
+    "ret"
+);
+
+// Exercise fault termination with disposable mappings, with no extra code in release.
+#[cfg(user_probe)]
+pub unsafe fn probe() {
+    let p = APPS[0].unwrap();
+    let saved = p.entry;
+    // Nonpresent page, supervisor-only kernel page and non-executable input.
+    for ip in [0usize, 0x200000, BASE + 0x100000] {
+        APPS[0].as_mut().unwrap().entry = ip;
+        assert!(run(0, "").str() == "Process stopped");
+    }
+    APPS[0].as_mut().unwrap().entry = saved;
+    log("FAULTS_CONTAINED\n");
+}

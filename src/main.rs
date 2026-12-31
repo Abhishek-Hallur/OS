@@ -7,6 +7,7 @@ mod gfx;
 mod hal;
 mod input;
 mod net;
+mod process;
 mod segments;
 mod task;
 mod vm;
@@ -33,6 +34,15 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
     input::start();
     let mut io = input::Input::new();
     task::setup(guard + 4096, 65536);
+    process::init(&mut screen.pool);
+    #[cfg(user_probe)]
+    {
+        process::probe();
+        assert!(process::run(0, "(12+4)*3").str() == "48");
+        assert!(process::run(0, "8/0").str().starts_with("Invalid"));
+        assert!(process::run(1, "one two three").str() == "3");
+        log("USER_OK\n");
+    }
     net::test();
     net::REQUEST.store(1, core::sync::atomic::Ordering::Release);
     let canvas = &mut *(screen.pool.alloc(768).unwrap() as *mut gfx::Canvas);
