@@ -10,7 +10,11 @@ Completed the handoff policy update in the user-level Codex instructions and thi
 
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
-At this checkpoint the last verified release is `f95edb9`. Local work on IPC, service handles, the probe and VM checks was in progress. Inspect `git status -sb`, `git log -5 --oneline`, `src/ipc.rs` and the latest test results before resuming. Avoid starting a duplicate VM suite. The 0.3 results below cover the release only.
+## Low-credit handoff (1% remaining)
+
+Local main matched origin/main at `00ef55d` (per-CPU trap frames and interruptible IPC waits), following `766a43a` (task contexts, handles and IPC). Six files had local changes at the warning: src/hal.rs, src/ipc.rs, src/segments.rs, src/services.rs, src/smp.rs and vm.py. Preserve these edits. They are outside this documentation checkpoint and were not verified by this handoff.
+
+Resume with `git status -sb`, `git log -5 --oneline` and `git diff 00ef55d -- src vm.py`. Check for ongoing VM tests before starting another. Review per-CPU TSS, RSP0 and GDT setup before enabling concurrent ring-3 dispatch. Verify cross-CPU wakeup and isolation in disposable QEMU guests and run `python -B validate.py` sequentially. Earlier test results do not cover these pending edits.
 
 ## OS development reading guide
 
