@@ -200,6 +200,15 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         }
         (4, usize::MAX - area)
     };
+    let is_qemu_tcg = {
+        let hv = core::arch::x86_64::__cpuid(0x40000000);
+        hv.ebx == u32::from_le_bytes(*b"TCGT")
+            && hv.ecx == u32::from_le_bytes(*b"CGTC")
+            && hv.edx == u32::from_le_bytes(*b"GTCG")
+    };
+    let qemu_std_vga_skew = |mw: usize, mh: usize, stride: usize| {
+        is_qemu_tcg && mw == 1366 && mh == 768 && stride == mw
+    };
     let forced: Option<(usize, usize)> = disk_pref.or_else(|| {
         option_env!("LUMA_MODE").and_then(|s| {
             let (a, b) = s.split_once('x')?;
@@ -219,6 +228,9 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
             let fmt = *p.add(3) as usize;
             let stride = *p.add(8) as usize;
             free(p);
+            if qemu_std_vga_skew(mw, mh, stride) {
+                continue;
+            }
             if fmt < 2
                 && mw >= 640
                 && mh >= 480
