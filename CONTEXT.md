@@ -48,6 +48,20 @@ Reviewed these free references at checkpoint `766a43a`. Start with [Writing an O
 
 ## Last verified checkpoint
 
+### Verified 1920x1080 widescreen desktop redesign (local, unpushed)
+- `src/hal.rs`, `src/input.rs`, `src/main.rs`, `art.py`: Smart UEFI GOP mode selection preferring widescreen <= 1920x1080 (`GOP 1920x1080` logged in E9), dynamic `Screen { width, height }` and `Canvas` pool allocation, dynamic pointer bounds starting at center, original 640x360 (16:9) midnight-blue/indigo/soft-violet aurora wave wallpaper (`out/dusk`), and 11 crisp 32x32 glyph masks (`out/glyph`).
+- `src/gfx.rs`: Zero hardcoded 1024/768 constants; cover-fit bilinear wallpaper scaling with 3 themes (Midnight Dusk, Deep Obsidian Dark, Aurora Teal/Slate); anti-aliased rounded rectangles (`rect`/`paint`/`border_rect`) with fast opaque fills; 3-layer soft `shadow()`; exact `FONT` metric `text_width()`.
+- `src/desk.rs`, `src/desk/panels.rs`, `src/desk/files.rs`: Fully dynamic layout from `self.w`/`self.h` (`clock_rect()`, `dock_rect()`, `default_win_w()`, `win_h()`); slim translucent top bar; centered floating glass dock with inner border and active dots; rounded window chrome with traffic-light controls; redesigned Luma Menu, Quick Controls (COSMIC-inspired pill toggles and theme swatches), Settings (harmonious blue-indigo Daylight swatch), 2-column Window Overview, and Files (rounded rows + word-wrapped right inspector preview pane with clean bottom padding).
+- `checks.py`, `panel_test.py`: Updated from hardcoded 1024x768 pixel coordinates to dynamic `im.size` coordinates matching `Desk` layout formulas.
+- Verified builds & tests (no remote push):
+  - `python -B build.py`: exit 0 (`EFI 1244672 ISO 8437760`).
+  - `python -B verify.py`: exit 0 (`9e1064b41a93c34f789132513f658158f7c58da80eb10c59d167365d861497a9`).
+  - `python -B vm.py small test` (96 MiB RAM, `GOP 1920x1080`): exit 0 (dynamic glyph ink checks for Writer, Terminal, `calc`, `wc`, motion diff, and all E9 markers).
+  - `python -B vm.py smp test` (2 CPUs, `GOP 1920x1080`): exit 0 (`AP1_TSS`, `CROSS_IPC_OK`, `AP1_WORK` x4, and all regression checks).
+  - `python -B vm.py panels` (`GOP 1920x1080`): exit 0 (dynamic Quick Controls diff, overview/menu/settings captures).
+  - Visually inspected 1920x1080 PNG screenshots in `reports/` (`desktop.png`, `writer.png`, `shell.png`, `night.png`, `network.png`, `movie.png`, `alerts.png`, `menu.png`, `controls.png`, `night-controls.png`, `settings.png`, `overview.png`).
+
+### Previous validated SMP/IPC checkpoint
 The full sequential validation suite (`python -B validate.py`) completed with exit code 0. Its normal ISO (`out/Luma-0.3.iso`) SHA-256 is `7e122db850bd5fc0573f768491f39f371c177080dd0f3620fec490349b8b312c` (EFI 1,160,704 bytes, ISO 8,437,760 bytes). Median VM launch to desktop was 4,419 ms at 96 MiB (189 ms kernel-to-desktop, 47 ms F3) and 4,477 ms at 192 MiB (190 ms kernel-to-desktop, 42 ms F3). Idle QEMU process averaged 4.374% of one host logical CPU over three 5 s slices. Guest-only idle CPU and resident memory remain unmeasured. No interrupted test at handoff.
 
 Implemented across the latest three checkpoints:

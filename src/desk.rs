@@ -2,6 +2,12 @@ mod files;
 mod panels;
 use crate::{fs::*, gfx::*, hal::*};
 use core::fmt::Write;
+pub(super) const BAR_H: i32 = 38;
+pub(super) const TITLE_H: i32 = 48;
+const DOCK_STEP: i32 = 56;
+const DOCK_PAD: i32 = 14;
+const DOCK_H: i32 = 72;
+const DOCK_MARGIN: i32 = 14;
 const APPS: [&str; 11] = [
     "Files", "Writer", "Terminal", "Settings", "Tasks", "Software", "Monitor", "Alerts", "Player",
     "Network", "Search",
@@ -14,6 +20,8 @@ struct Window {
     desk: usize,
 }
 pub struct Desk {
+    pub w: i32,
+    pub h: i32,
     windows: [Window; 11],
     order: [usize; 11],
     space: usize,
@@ -46,17 +54,26 @@ pub struct Desk {
     packets: u64,
 }
 impl Desk {
-    pub fn new(ram: usize, mut store: crate::storage::Storage) -> Self {
+    pub fn new(ram: usize, mut store: crate::storage::Storage, width: i32, height: i32) -> Self {
         let mut vol = Volume::new();
         store.mount(&mut vol);
         for i in 0..2 {
             assert!(crate::process::set(i, vol.installed[i]))
         }
+        let w = width.max(640);
+        let h = height.max(480);
+        let win_w = (w * 60 / 100).clamp(624, 920);
+        let win_h = (h - 178).clamp(456, 560);
+        let start_x = ((w - win_w) / 2).max(12);
+        let start_y = (BAR_H + ((h - BAR_H - (DOCK_H + DOCK_MARGIN) - win_h) / 2).max(16))
+            .min(h - DOCK_H - DOCK_MARGIN - 60);
         let mut s = Self {
+            w,
+            h,
             windows: [Window {
-                x: 84,
-                y: 135,
-                w: 624,
+                x: start_x,
+                y: start_y,
+                w: win_w,
                 desk: 2,
             }; 11],
             order: core::array::from_fn(|i| 10 - i),
@@ -100,6 +117,21 @@ impl Desk {
             s.sel = i
         }
         s
+    }
+    pub(super) fn default_win_w(&self) -> i32 {
+        (self.w * 60 / 100).clamp(624, 920)
+    }
+    pub(super) fn win_h(&self) -> i32 {
+        (self.h - 178).clamp(456, 560)
+    }
+    pub(super) fn dock_rect(&self) -> (i32, i32, i32, i32) {
+        let dw = 11 * DOCK_STEP + DOCK_PAD * 2;
+        let dx = (self.w - dw) / 2;
+        let dy = self.h - DOCK_H - DOCK_MARGIN;
+        (dx, dy, dw, DOCK_H)
+    }
+    pub fn clock_rect(&self) -> (i32, i32, i32, i32) {
+        (self.w - 78, 5, 68, 28)
     }
     pub fn large(&self) -> bool {
         self.vol.large
@@ -146,11 +178,18 @@ impl Desk {
         }
         let j = self.order.iter().position(|&n| n == i).unwrap();
         self.order[j..].rotate_left(1);
+        let default_w = self.default_win_w();
+        let win_h = self.win_h();
+        let area_h = (self.h - BAR_H - DOCK_H - DOCK_MARGIN - win_h).max(24);
         let w = &mut self.windows[i];
         if w.desk == 2 {
-            w.x = 108 + (i as i32 * 53) % 255;
-            w.y = 85 + (i as i32 * 37) % 142;
-            self.anim = if self.vol.reduced { 0 } else { ticks() + 9 }
+            w.w = default_w;
+            let spread_x = (self.w - w.w - 40).max(1);
+            let base_x = ((self.w - w.w) / 2 - 90).max(16);
+            w.x = (base_x + (i as i32 * 43) % 181).clamp(12, spread_x + 28);
+            let spread_y = (area_h - 12).max(1);
+            w.y = (BAR_H + 14 + (i as i32 * 23) % spread_y).clamp(BAR_H + 10, BAR_H + area_h);
+            self.anim = if self.vol.reduced { 0 } else { ticks() + 8 }
         }
         w.desk = self.space;
         log(APPS[i]);
@@ -168,22 +207,27 @@ impl Desk {
         self.anim = 0;
         let i = self.top();
         if i < 11 {
+            let max_y = (self.h - DOCK_H - DOCK_MARGIN - TITLE_H - 12).max(BAR_H + 2);
             let w = &mut self.windows[i];
-            w.x = x.clamp(0, 1024 - w.w);
-            w.y = y.clamp(40, 234)
+            w.x = x.clamp(0, (self.w - w.w).max(0));
+            w.y = y.clamp(BAR_H + 2, max_y);
         }
     }
     fn snap(&mut self, n: u8) {
         let i = self.top();
         if i < 11 {
+            let half_w = ((self.w - 30) / 2).max(420);
+            let full_w = self.default_win_w();
+            let win_h = self.win_h();
+            let center_y = BAR_H + ((self.h - BAR_H - DOCK_H - DOCK_MARGIN - win_h) / 2).max(14);
             let w = &mut self.windows[i];
-            w.w = if n == 0 { 624 } else { 496 };
+            w.w = if n == 0 { full_w } else { half_w };
             w.x = match n {
                 1 => 10,
-                2 => 518,
-                _ => 200,
+                2 => self.w - half_w - 10,
+                _ => (self.w - full_w) / 2,
             };
-            w.y = 114
+            w.y = center_y.clamp(BAR_H + 10, (self.h - DOCK_H - DOCK_MARGIN - win_h).max(BAR_H + 10));
         }
     }
     fn open(&mut self, i: usize) {
@@ -537,7 +581,7 @@ impl Desk {
     }
     pub fn click(&mut self, x: i32, y: i32) {
         log("CLICK\n");
-        if y < 38 {
+        if y < BAR_H {
             self.header_click(x);
             return;
         }
@@ -545,36 +589,46 @@ impl Desk {
             self.panel_click(x, y);
             return;
         }
-        if (683..742).contains(&y) && (192..830).contains(&x) {
-            let i = ((x - 192) / 58) as usize;
-            self.key(if i == 10 { 139 } else { 128 + i as u8 });
-            return;
+        let (dx, dy, dw, dh) = self.dock_rect();
+        if y >= dy && y < dy + dh && x >= dx + DOCK_PAD && x < dx + dw - DOCK_PAD {
+            let i = ((x - (dx + DOCK_PAD)) / DOCK_STEP) as usize;
+            if i < 11 {
+                self.key(if i == 10 { 139 } else { 128 + i as u8 });
+                return;
+            }
         }
+        let win_h = self.win_h();
         for i in self.order.into_iter().rev() {
             let w = self.windows[i];
             let (a, b) = (x - w.x, y - w.y);
-            if w.desk != self.space || a < 0 || a >= w.w || !(0..444).contains(&b) {
+            if w.desk != self.space || a < 0 || a >= w.w || !(0..win_h).contains(&b) {
                 continue;
             }
             self.raise(i);
-            if b < 51 {
+            if b < TITLE_H {
                 if (12..34).contains(&a) {
                     self.close(i)
-                } else if (34..55).contains(&a) {
+                } else if (34..56).contains(&a) {
                     self.snap(1)
-                } else if (55..78).contains(&a) {
+                } else if (56..78).contains(&a) {
                     self.snap(2)
                 } else {
                     self.drag = Some((a, b))
                 }
             } else {
-                let row = ((b - 94).max(0) / 35) as usize;
+                let row = ((b - 94).max(0) / 36) as usize;
                 match i {
-                    0 => self.file_click(a, b, w.w),
-                    3 if b >= 94 && row < 3 => self.key(49 + row as u8),
-                    3 if (230..=281).contains(&b) => self.key(if b < 265 { 52 } else { 53 }),
+                    0 => self.file_click(a, b, w.w, win_h),
+                    3 => {
+                        if (92..196).contains(&b) && a >= 18 && a < w.w - 18 {
+                            let col = ((a - 18) * 3 / (w.w - 36).max(1)).clamp(0, 2) as u8;
+                            self.key(49 + col);
+                        } else if (230..308).contains(&b) {
+                            self.key(if b < 269 { 52 } else { 53 });
+                        }
+                    }
                     4 if b >= 94 && row < 10 => {
-                        if a > w.w - 98 {
+                        if a > w.w - 102 {
                             self.close(row)
                         } else {
                             self.raise(row)
@@ -592,9 +646,9 @@ impl Desk {
                             self.close(row)
                         }
                     }
-                    7 if b >= 98 => self.notice.remove(((b - 98) / 55) as usize),
+                    7 if b >= 98 => self.notice.remove(((b - 98) / 56) as usize),
                     8 => self.key(32),
-                    9 => self.key(if b < 165 { 32 } else { 13 }),
+                    9 => self.key(if b < 175 { 32 } else { 13 }),
                     10 if b >= 94 && row < 9 => self.launch(self.choice.saturating_sub(8) + row),
                     _ => {}
                 }
@@ -604,8 +658,14 @@ impl Desk {
     }
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
         let prev = self.hovered;
-        self.hovered = if (683..742).contains(&y) && (192..830).contains(&x) {
-            ((x - 192) / 58) as usize
+        let (dx, dy, dw, dh) = self.dock_rect();
+        self.hovered = if y >= dy && y < dy + dh && x >= dx + DOCK_PAD && x < dx + dw - DOCK_PAD {
+            let i = ((x - (dx + DOCK_PAD)) / DOCK_STEP) as usize;
+            if i < 11 {
+                i
+            } else {
+                11
+            }
         } else {
             11
         };
@@ -634,73 +694,111 @@ impl Desk {
             || (update && self.windows[8].desk == self.space)
     }
     pub fn clock(&self, g: &mut Canvas) {
-        g.rect(949, 3, 72, 32, 10, 0x1a2548, 256);
+        let (cx, cy, cw, ch) = self.clock_rect();
+        g.border_rect(cx, cy, cw, ch, 9, 0x202a46, 195, 0xffffff, 34);
         let t = ticks();
-        g.text(
-            955,
-            9,
-            fmt(format_args!("{:02}:{:02}", t / 6000 % 100, t / 100 % 60)).str(),
-            0,
-            WHITE,
-        );
+        let s = fmt(format_args!("{:02}:{:02}", t / 6000 % 100, t / 100 % 60));
+        let tw = Canvas::text_width(s.str(), 0);
+        g.text(cx + (cw - tw) / 2, cy + 5, s.str(), 0, WHITE);
     }
     pub fn draw(&mut self, g: &mut Canvas) {
         let t = ticks();
         self.frames += 1;
         g.wall(self.vol.theme);
         self.chrome(g);
+        let top_win = self.top();
+        let win_h = self.win_h();
+        let dark_global = self.vol.theme == 1;
         for i in self.order {
             let win = self.windows[i];
             if win.desk != self.space {
                 continue;
             }
+            let focused = i == top_win;
             let (x, y, w) = (
                 win.x,
                 win.y
-                    + if i == self.top() {
+                    + if focused {
                         self.anim.saturating_sub(t) as i32 * 2
                     } else {
                         0
                     },
                 win.w,
             );
-            let dark = self.vol.theme == 1 || i == 2;
-            let (bg, c, sub, accent) = if dark {
-                (0x171c31, WHITE, 0xb1bed8, 0x90caff)
-            } else {
-                (0xf8f9fe, 0x1c2540, 0x576584, 0x3358c7)
-            };
-            for k in (1..8).rev() {
-                g.paint(
-                    x - k * 2,
-                    y - k + 4,
-                    w + k * 4,
-                    444 + k * 3,
-                    18 + k,
-                    0x090c29,
-                    15,
-                    true,
+            let dark = dark_global || i == 2;
+            let (bg, c, sub, accent, stroke, stroke_a) = if dark {
+                (
+                    if i == 2 { 0x101524 } else { 0x161c30 },
+                    0xf2f5fc,
+                    0x9ba9c6,
+                    0x8bb4ff,
+                    if focused { 0x8eaeff } else { 0xffffff },
+                    if focused { 92 } else { 32 },
                 )
-            }
-            g.rect(x, y, w, 444, 18, bg, 256);
+            } else {
+                (
+                    0xf7f9fe,
+                    0x172038,
+                    0x5b6a88,
+                    0x3458c9,
+                    if focused { 0xffffff } else { 0x99a9c9 },
+                    if focused { 190 } else { 70 },
+                )
+            };
+            g.shadow(x, y, w, win_h, 18);
+            g.border_rect(x, y, w, win_h, 18, bg, 256, stroke, stroke_a);
+            // Titlebar surface band
+            let title_bg = if dark { 0x1d253d } else { 0xeef2fb };
+            g.rect(x + 1, y + 1, w - 2, TITLE_H - 1, 17, title_bg, if focused { 245 } else { 180 });
+            // Square off bottom corners of titlebar tint cleanly
+            g.rect(x + 1, y + TITLE_H - 16, w - 2, 16, 0, title_bg, if focused { 245 } else { 180 });
+            g.rect(x, y + TITLE_H, w, 1, 0, sub, if dark { 42 } else { 52 });
+            // Window controls (Close / Snap Left / Snap Right)
+            let dots = if focused {
+                [0xff5f57, 0xfebc2e, 0x28c840]
+            } else {
+                [0x67728b, 0x67728b, 0x67728b]
+            };
             for j in 0..3 {
                 g.rect(
-                    x + 19 + 21 * j,
-                    y + 20,
+                    x + 18 + 21 * j,
+                    y + 18,
                     12,
                     12,
                     6,
-                    [0xfb6963, 0xffbc44, 0x42c78c][j as usize],
+                    dots[j as usize],
                     256,
-                )
+                );
             }
-            g.text(x + w / 2 - 31, y + 13, APPS[i], 1, c);
-            g.rect(x, y + 50, w, 1, 0, sub, 45);
-            let a = x + 25;
-            let b = y + 62;
-            let row = |j: usize| y + 101 + j as i32 * 35;
+            let title_w = Canvas::text_width(APPS[i], 1);
+            g.text(
+                x + (w - title_w) / 2,
+                y + 12,
+                APPS[i],
+                1,
+                if focused { c } else { sub },
+            );
+            let desk_tag = if win.desk == 0 { "Desk 01" } else { "Desk 02" };
+            let tag_w = Canvas::text_width(desk_tag, 0);
+            g.border_rect(
+                x + w - tag_w - 28,
+                y + 12,
+                tag_w + 16,
+                24,
+                7,
+                if dark { 0x28324f } else { 0xe2e8f6 },
+                220,
+                sub,
+                28,
+            );
+            g.text(x + w - tag_w - 20, y + 15, desk_tag, 0, sub);
+
+            let a = x + 24;
+            let b = y + TITLE_H + 14;
+            let row = |j: usize| y + 100 + j as i32 * 36;
+            let foot_y = y + win_h - 38;
             match i {
-                0 => self.file_paint(g, x, y, w, c, sub, accent),
+                0 => self.file_paint(g, x, y, w, win_h, c, sub, accent),
                 1 | 2 => {
                     let f = &self.vol.files[self.doc];
                     let (s, pos) = if i == 1 {
@@ -708,19 +806,16 @@ impl Desk {
                     } else {
                         (self.output.str(), usize::MAX)
                     };
-                    g.text(
-                        a,
-                        b,
-                        if i == 1 {
-                            f.name.str()
-                        } else {
-                            "Session shell"
-                        },
-                        1,
-                        accent,
-                    );
+                    let header = if i == 1 {
+                        f.name.str()
+                    } else {
+                        "Luma shell"
+                    };
+                    g.text(a, b, header, 1, accent);
                     let mut u = a;
                     let mut v = row(0);
+                    let bottom_limit = foot_y - 26;
+                    let max_lines = ((bottom_limit - row(0)) / 21).max(1);
                     if i == 1 {
                         let mut col = a;
                         let mut lines = 0;
@@ -736,14 +831,14 @@ impl Desk {
                                 col += advance(ch)
                             }
                         }
-                        v -= (lines - 12).max(0) * 21;
+                        v -= (lines - (max_lines - 1)).max(0) * 21;
                     }
                     for (j, ch) in s.bytes().chain([0]).enumerate() {
                         if u > x + w - 44 {
                             u = a;
                             v += 21
                         }
-                        if v > y + 375 {
+                        if v > bottom_limit {
                             break;
                         }
                         if v < row(0) {
@@ -756,7 +851,7 @@ impl Desk {
                             continue;
                         }
                         if j == pos {
-                            g.rect(u, v, 2, 19, 0, accent, 256)
+                            g.rect(u, v, 2, 19, 1, accent, 256)
                         }
                         if ch == 10 {
                             u = a;
@@ -765,18 +860,20 @@ impl Desk {
                             u = g.text(u, v, &s[j..j + 1], 0, c)
                         }
                     }
+                    g.rect(x + 18, foot_y - 10, w - 36, 1, 0, sub, 40);
                     if i == 2 {
+                        g.border_rect(x + 18, foot_y - 4, w - 36, 30, 8, 0x1a2238, 256, accent, 55);
                         g.text(
-                            a,
-                            y + 399,
+                            a + 4,
+                            foot_y + 1,
                             fmt(format_args!("> {}_", self.cmd.str())).str(),
                             0,
-                            0x70ebc1,
+                            0x6ee7c0,
                         );
                     } else {
                         g.text(
                             a,
-                            y + 399,
+                            foot_y + 2,
                             fmt(format_args!(
                                 "{}   /   {} of 2048 bytes   /   cursor {}",
                                 self.store.status(),
@@ -789,7 +886,7 @@ impl Desk {
                         );
                     }
                 }
-                3 => self.settings(g, x, y, w, c, sub, accent),
+                3 => self.settings(g, x, y, w, win_h, c, sub, accent),
                 5 if self.packages => {
                     g.text(
                         a,
@@ -799,38 +896,49 @@ impl Desk {
                         accent,
                     );
                     for j in 0..2 {
+                        let ry = row(j);
+                        let card_bg = if dark { 0x1f2842 } else { 0xedf1fa };
+                        g.border_rect(x + 18, ry - 6, w - 36, 34, 10, card_bg, 256, sub, 28);
                         g.text(
-                            a,
-                            row(j),
+                            a + 6,
+                            ry,
                             if j == 0 {
                                 "1    Calculator   (calc)"
                             } else {
                                 "2    Word count   (wc)"
                             },
-                            1,
+                            0,
                             c,
                         );
-                        g.text(
-                            a + 235,
-                            row(j),
-                            fmt(format_args!("{} B", crate::process::BINARIES[j].len())).str(),
-                            0,
+                        let sz = fmt(format_args!("{} B", crate::process::BINARIES[j].len()));
+                        g.text(x + w - 180, ry, sz.str(), 0, sub);
+                        let act = if self.vol.installed[j] {
+                            "Remove"
+                        } else {
+                            "Install"
+                        };
+                        g.border_rect(
+                            x + w - 102,
+                            ry - 2,
+                            74,
+                            26,
+                            8,
+                            if self.vol.installed[j] { 0x3b2a3c } else { accent },
+                            if self.vol.installed[j] { 190 } else { 245 },
                             sub,
+                            24,
                         );
+                        let aw = Canvas::text_width(act, 0);
                         g.text(
-                            x + w - 106,
-                            row(j),
-                            if self.vol.installed[j] {
-                                "Remove"
-                            } else {
-                                "Install"
-                            },
+                            x + w - 102 + (74 - aw) / 2,
+                            ry + 1,
+                            act,
                             0,
-                            accent,
+                            WHITE,
                         );
                     }
-                    g.text(a, row(5), "Run installed commands in Terminal.", 0, sub);
-                    g.text(a, row(6), self.store.status(), 0, sub);
+                    g.text(a, foot_y - 26, "Run installed commands in Terminal.", 0, sub);
+                    g.text(a, foot_y, self.store.status(), 0, sub);
                 }
                 4 | 5 => {
                     g.text(
@@ -845,37 +953,47 @@ impl Desk {
                         sub,
                     );
                     for j in 0..10 {
+                        let ry = row(j);
+                        if ry + 24 > foot_y {
+                            break;
+                        }
                         let desk = self.windows[j].desk;
-                        g.text(a, row(j), APPS[j], 0, c);
-                        g.text(
-                            a + 180,
-                            row(j),
-                            if i == 5 {
-                                if j == 5 || j == 7 {
-                                    "Required"
-                                } else if self.vol.enabled[j] {
-                                    "Enabled"
-                                } else {
-                                    "Disabled"
-                                }
+                        if j % 2 == 0 {
+                            g.rect(x + 18, ry - 5, w - 36, 30, 8, sub, 16);
+                        }
+                        g.text(a, ry, APPS[j], 0, c);
+                        let status = if i == 5 {
+                            if j == 5 || j == 7 {
+                                "Required"
+                            } else if self.vol.enabled[j] {
+                                "Enabled"
                             } else {
-                                ["Desk 01", "Desk 02", "Closed"][desk]
-                            },
+                                "Disabled"
+                            }
+                        } else {
+                            ["Desk 01", "Desk 02", "Closed"][desk]
+                        };
+                        g.text(
+                            a + 185,
+                            ry,
+                            status,
                             0,
-                            sub,
+                            if i == 5 && self.vol.enabled[j] { accent } else { sub },
                         );
                         if i == 4 && desk < 2 {
-                            g.text(x + w - 80, row(j), "End", 0, accent);
+                            g.text(x + w - 76, ry, "End", 0, accent);
                         }
                     }
                 }
                 6 => {
-                    for (j, s) in [
+                    let canvas_kib = (self.w as usize) * (self.h as usize) * 4 / 1024;
+                    let stats = [
+                        fmt(format_args!("Display resolution     {} x {}", self.w, self.h)),
                         fmt(format_args!(
                             "Conventional memory at boot     {} KiB",
                             self.ram * 4
                         )),
-                        fmt(format_args!("Framebuffer canvas     {} KiB", 3072)),
+                        fmt(format_args!("Framebuffer canvas     {} KiB", canvas_kib)),
                         fmt(format_args!(
                             "Online CPUs     {}",
                             if crate::smp::online() { 2 } else { 1 }
@@ -886,19 +1004,22 @@ impl Desk {
                             "Open windows     {}",
                             self.windows.iter().filter(|w| w.desk < 2).count()
                         )),
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        g.text(a, row(j), s.str(), 1, c);
+                    ];
+                    g.text(a, b, "System telemetry", 1, accent);
+                    for (j, s) in stats.iter().enumerate() {
+                        let ry = row(j);
+                        let card_bg = if dark { 0x1e2640 } else { 0xedf1fa };
+                        g.border_rect(x + 18, ry - 5, w - 36, 30, 9, card_bg, 220, sub, 22);
+                        g.text(a + 6, ry, s.str(), 0, c);
                     }
                 }
-                7 => self.notice.paint(g, x, y, w, c, sub),
+                7 => self.notice.paint(g, x, y, w, win_h, c, sub),
                 8 => {
                     if let Some(m) = self.media() {
                         g.text(a, b, self.vol.files[self.doc].name.str(), 1, c);
-                        g.rect(a, row(0), w - 50, 260, 12, 0x182143, 256);
-                        m.draw(g, x + w / 2, row(0) + 130, self.frame);
+                        let stage_h = (foot_y - row(0) - 16).max(200);
+                        g.border_rect(a, row(0), w - 48, stage_h, 14, 0x12192e, 256, sub, 40);
+                        m.draw(g, x + w / 2, row(0) + stage_h / 2, self.frame);
                         let action = if m.frames() == 1 {
                             "Still image"
                         } else if self.playing {
@@ -908,7 +1029,7 @@ impl Desk {
                         };
                         g.text(
                             a,
-                            y + 395,
+                            foot_y,
                             fmt(format_args!(
                                 "{} of {}    /    {}",
                                 self.frame % m.frames() + 1,
@@ -938,10 +1059,14 @@ impl Desk {
                     }
                 }
                 9 => {
+                    let up = self.vol.online;
+                    let card_bg = if dark { 0x1e2640 } else { 0xedf1fa };
+                    g.border_rect(x + 18, b + 8, w - 36, 56, 12, card_bg, 256, if up { 0x2ec49c } else { sub }, if up { 100 } else { 32 });
+                    g.rect(a + 8, b + 29, 10, 10, 5, if up { 0x2ec49c } else { 0x8a95ad }, 256);
                     g.text(
-                        a,
-                        b,
-                        if self.vol.online {
+                        a + 28,
+                        b + 23,
+                        if up {
                             "Loopback up   /   Space to disable"
                         } else {
                             "Loopback down   /   Space to enable"
@@ -949,9 +1074,10 @@ impl Desk {
                         1,
                         c,
                     );
+                    g.border_rect(x + 18, b + 82, w - 36, 56, 12, card_bg, 256, sub, 28);
                     g.text(
-                        a,
-                        row(3),
+                        a + 8,
+                        b + 99,
                         fmt(format_args!(
                             "Enter   /   Echo 127.0.0.1      Replies {}",
                             self.packets
@@ -962,9 +1088,20 @@ impl Desk {
                     );
                 }
                 _ => {
+                    g.border_rect(
+                        x + 18,
+                        b - 4,
+                        w - 36,
+                        36,
+                        10,
+                        if dark { 0x1f2842 } else { 0xedf1fa },
+                        256,
+                        accent,
+                        85,
+                    );
                     g.text(
-                        a,
-                        b,
+                        a + 4,
+                        b + 3,
                         fmt(format_args!("Find   /   {}_", self.query.str())).str(),
                         1,
                         accent,
@@ -975,12 +1112,16 @@ impl Desk {
                         .take(9)
                         .enumerate()
                     {
+                        let ry = row(j);
+                        if ry + 24 > y + win_h - 10 {
+                            break;
+                        }
                         if j == self.choice.min(8) {
-                            g.rect(x + 15, row(j) - 6, w - 30, 33, 10, accent, 36)
+                            g.border_rect(x + 18, ry - 5, w - 36, 32, 9, accent, 38, accent, 70)
                         }
                         g.text(
-                            a,
-                            row(j),
+                            a + 4,
+                            ry,
                             if n < 11 {
                                 APPS[n]
                             } else {
@@ -993,35 +1134,45 @@ impl Desk {
                 }
             }
         }
-        g.rect(181, 673, 660, 80, 25, 0xdbe5ff, 72);
+        // Floating centered glass dock
+        let (dx, dy, dw, dh) = self.dock_rect();
+        g.shadow(dx, dy, dw, dh, 24);
+        g.border_rect(dx, dy, dw, dh, 24, 0x141b30, 168, 0xffffff, 52);
         for i in 0..11 {
-            let x = 198 + i as i32 * 58;
-            if self.hovered == i {
-                g.rect(x - 38, 631, 125, 34, 10, 0x141c31, 242);
-                g.text(
-                    x - 25,
-                    638,
-                    fmt(format_args!(
-                        "F{}   {}",
-                        if i == 10 { 12 } else { i + 1 },
-                        APPS[i]
-                    ))
-                    .str(),
-                    0,
-                    WHITE,
-                );
+            let ix = dx + DOCK_PAD + i as i32 * DOCK_STEP + 5;
+            let hovered = self.hovered == i;
+            if hovered {
+                g.border_rect(ix - 4, dy + 4, 54, dh - 8, 16, 0xffffff, 26, 0xffffff, 48);
+                let label = fmt(format_args!(
+                    "F{}  {}",
+                    if i == 10 { 12 } else { i + 1 },
+                    APPS[i]
+                ));
+                let lw = Canvas::text_width(label.str(), 0) + 24;
+                let tx = (ix + 23 - lw / 2).clamp(8, self.w - lw - 8);
+                let ty = dy - 40;
+                g.shadow(tx, ty, lw, 30, 10);
+                g.border_rect(tx, ty, lw, 30, 10, 0x12182b, 238, 0xffffff, 44);
+                g.text(tx + 12, ty + 6, label.str(), 0, WHITE);
             }
-            g.icon(
-                x,
-                if self.hovered == i && !self.vol.reduced {
-                    683
-                } else {
-                    688
-                },
-                i,
-            );
+            let iy = if hovered && !self.vol.reduced {
+                dy + 7
+            } else {
+                dy + 11
+            };
+            g.icon(ix, iy, i);
             if self.windows[i].desk == self.space {
-                g.rect(x + 20, 739, 6, 6, 3, WHITE, 256)
+                let active = i == top_win;
+                let ind_w = if active { 14 } else { 6 };
+                g.rect(
+                    ix + (46 - ind_w) / 2,
+                    dy + dh - 8,
+                    ind_w,
+                    4,
+                    2,
+                    if active { 0x90beff } else { 0xd0d9ef },
+                    256,
+                );
             }
         }
         self.draw_panel(g);

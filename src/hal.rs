@@ -16,6 +16,23 @@ pub fn log(s: &str) {
         unsafe { out(0xe9, b) }
     }
 }
+fn log_usize(mut n: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = 0;
+    if n == 0 {
+        unsafe { out(0xe9, b'0') };
+        return;
+    }
+    while n > 0 {
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        i += 1;
+    }
+    while i > 0 {
+        i -= 1;
+        unsafe { out(0xe9, buf[i]) };
+    }
+}
 #[repr(C)]
 struct Mode {
     max: u32,
@@ -35,6 +52,8 @@ struct Gop {
 pub struct Screen {
     pub fb: &'static mut [u32],
     pub stride: usize,
+    pub width: usize,
+    pub height: usize,
     pub rgb: bool,
     pub ram: usize,
     pub trampoline: usize,
@@ -48,6 +67,7 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
     let get: extern "efiapi" fn(&mut usize, *mut u64, &mut usize, &mut usize, &mut u32) -> usize =
         transmute(*bs.add(3 + 4));
     let exit: extern "efiapi" fn(usize, usize) -> usize = transmute(*bs.add(3 + 26));
+    let free: extern "efiapi" fn(*mut u32) -> usize = transmute(*bs.add(10));
     let mut g = core::ptr::null_mut();
     assert_eq!(
         locate(
@@ -59,27 +79,78 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
     );
     let mode = || &*(*g).mode;
     let info = |i: usize| *mode().info.add(i) as usize;
-    for i in 0..mode().max {
-        if info(1) == 1024 && info(2) == 768 && info(3) < 2 {
-            break;
+    const PREFERRED: &[(usize, usize)] = &[
+        (1920, 1080),
+        (1600, 900),
+        (1366, 768),
+        (1280, 800),
+        (1280, 720),
+    ];
+    const LARGE: &[(usize, usize)] = &[(2560, 1440), (3840, 2160)];
+    let rank = |mw: usize, mh: usize| -> (u8, usize) {
+        let area = mw.saturating_mul(mh);
+        if let Some(pos) = PREFERRED.iter().position(|&(pw, ph)| mw == pw && mh == ph) {
+            return (0, pos);
         }
+        if area <= 1920 * 1080 {
+            if mw * 10 >= mh * 14 {
+                return (1, usize::MAX - area);
+            }
+            return (2, usize::MAX - area);
+        }
+        if let Some(pos) = LARGE.iter().position(|&(pw, ph)| mw == pw && mh == ph) {
+            return (3, pos);
+        }
+        (4, usize::MAX - area)
+    };
+    let mut best: Option<((u8, usize), u32)> = None;
+    for i in 0..mode().max {
         let mut p = core::ptr::null_mut();
         let mut len = 0;
         if ((*g).query)(g, i, &mut len, &mut p) == 0 {
-            let ok = *p.add(1) == 1024 && *p.add(2) == 768 && *p.add(3) < 2;
-            let free: extern "efiapi" fn(*mut u32) -> usize = transmute(*bs.add(10));
+            let mw = *p.add(1) as usize;
+            let mh = *p.add(2) as usize;
+            let fmt = *p.add(3) as usize;
+            let stride = *p.add(8) as usize;
             free(p);
-            if ok && ((*g).set)(g, i) == 0 {
-                break;
+            if fmt < 2
+                && mw >= 640
+                && mh >= 480
+                && stride >= mw
+                && (mw as u64) * (mh as u64) <= 3840 * 2160
+            {
+                let score = rank(mw, mh);
+                if best.map_or(true, |(bscore, _)| score < bscore) {
+                    best = Some((score, i));
+                }
             }
         }
     }
+    if let Some((_, best_id)) = best {
+        if best_id != mode().id {
+            let _ = ((*g).set)(g, best_id);
+        }
+    }
+    let width = info(1);
+    let height = info(2);
+    let stride = info(8);
     assert!(
-        info(1) >= 1024 && info(2) >= 768 && info(3) < 2 && mode().base + mode().len <= 1 << 32
+        width >= 640
+            && height >= 480
+            && stride >= width
+            && info(3) < 2
+            && mode().base + mode().len <= 1 << 32
     );
+    log("GOP ");
+    log_usize(width);
+    log("x");
+    log_usize(height);
+    log("\n");
     let mut s = Screen {
         fb: core::slice::from_raw_parts_mut(mode().base as *mut u32, mode().len / 4),
-        stride: info(8),
+        stride,
+        width,
+        height,
         rgb: info(3) == 0,
         ram: 0,
         trampoline: 0,

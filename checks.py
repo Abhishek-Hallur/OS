@@ -42,22 +42,39 @@ def regression(send,wait):
     from PIL import Image,ImageChops
     # Compare the rendered Writer and shell glyphs using the actual font masks.
     atlas=Path('out/font').read_bytes()
-    def ink(name,x,y,expected="hi"):
-        img=Image.open('out/'+name+'.ppm').convert('L')
+    def win_pos(W, H, i):
+        bar_h, dock_h, dock_margin = 38, 72, 14
+        default_w = max(624, min(920, W * 60 // 100))
+        win_h = max(456, min(560, H - 178))
+        area_h = max(24, H - bar_h - dock_h - dock_margin - win_h)
+        spread_x = max(1, W - default_w - 40)
+        base_x = max(16, (W - default_w) // 2 - 90)
+        x = max(12, min(spread_x + 28, base_x + (i * 43) % 181))
+        spread_y = max(1, area_h - 12)
+        y = max(bar_h + 10, min(bar_h + area_h, bar_h + 14 + (i * 23) % spread_y))
+        return x, y, default_w, win_h
+    def ink(name, app_idx, expected="hi"):
+        img = Image.open('out/'+name+'.ppm').convert('L')
+        W, H = img.size
+        wx, wy, _, _ = win_pos(W, H, app_idx)
+        x, y = wx + 24, wy + 100
         for ch in expected:
             off=(ord(ch)-32)*1153
             for j in range(20):
                 for k in range(1,atlas[off]):
                     mask=atlas[off+1+j*32+k]
                     luma=img.getpixel((x+k,y+j))
-                    if mask>220:assert luma<100 if name=='writer' else luma>180,(name,x,y)
+                    if mask>220:assert luma<100 if name=='writer' else luma>180,(name,x,y,W,H)
             x+=atlas[off]
-    ink('writer',186,223)
-    ink('shell',239,260)
-    ink('calc',239,260,'42')
-    ink('words',239,260,'1')
-    box=(250,300,605,436)
-    def clip(name):return Image.open('out/'+name+'.ppm').crop(box)
+    ink('writer', 1)
+    ink('shell', 2)
+    ink('calc', 2, '42')
+    ink('words', 2, '1')
+    def clip(name):
+        img = Image.open('out/'+name+'.ppm')
+        W, H = img.size
+        wx, wy, ww, wh = win_pos(W, H, 8)
+        return img.crop((wx + 24, wy + 100, wx + ww - 24, wy + wh - 56))
     assert ImageChops.difference(clip('still'),clip('motion')).getbbox()
     trace=Path('out/check-03.log').read_text()
     assert trace.count('ECHO')==4,trace

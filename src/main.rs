@@ -48,7 +48,9 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     let mut screen = state.read();
     log("KSTACK\n");
     input::start();
-    let mut io = input::Input::new();
+    let w = screen.width;
+    let h = screen.height;
+    let mut io = input::Input::new(w as i32, h as i32);
     task::setup(guard + 4096, 65536);
     process::init(&mut screen.pool);
     #[cfg(user_probe)]
@@ -78,9 +80,12 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     net::test();
     smp::start(screen.trampoline);
     net::submit();
-    let canvas = &mut *(screen.pool.alloc(768).unwrap() as *mut gfx::Canvas);
+    let canvas_pages = (w * h * 4).div_ceil(4096);
+    let canvas_ptr = screen.pool.alloc(canvas_pages).unwrap() as *mut u32;
+    let pixels = core::slice::from_raw_parts_mut(canvas_ptr, w * h);
+    let mut canvas = gfx::Canvas::new(pixels, w, h);
     let store = storage::Storage::new(&mut screen.pool);
-    let mut ui = desk::Desk::new(screen.ram, store);
+    let mut ui = desk::Desk::new(screen.ram, store, w as i32, h as i32);
     let mut dirty = true;
     let mut second = 0;
     let mut first = true;
@@ -119,12 +124,13 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         let clock = second != now;
         second = now;
         if !dirty && clock {
-            ui.clock(canvas);
-            canvas.show(&mut screen, 949, 3, 72, 32)
+            ui.clock(&mut canvas);
+            let (cx, cy, cw, ch) = ui.clock_rect();
+            canvas.show(&mut screen, cx, cy, cw, ch)
         }
         if dirty {
-            ui.draw(canvas);
-            canvas.show(&mut screen, 0, 0, 1024, 768);
+            ui.draw(&mut canvas);
+            canvas.show(&mut screen, 0, 0, w as i32, h as i32);
             if first {
                 log("FRAME\n");
                 first = false

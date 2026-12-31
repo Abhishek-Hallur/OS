@@ -1,9 +1,9 @@
-//! Global menu, quick settings and the two-desktop switcher.
+//! Global menu, quick settings and the responsive two-desktop overview.
 use super::*;
-const INK: u32 = 0x192338;
-const MUTED: u32 = 0x54647b;
-const BLUE: u32 = 0x3864db;
-const PALE: u32 = 0xe5ebfb;
+const INK: u32 = 0x172038;
+const MUTED: u32 = 0x586684;
+const BLUE: u32 = 0x3b66e8;
+const PALE: u32 = 0xe9eef9;
 const MODES: [&str; 3] = ["Daylight", "Night", "Lagoon"];
 pub(super) struct Inbox {
     entries: [Text<64>; 6],
@@ -27,20 +27,23 @@ impl Inbox {
             self.len -= 1
         }
     }
-    pub fn paint(&self, g: &mut Canvas, x: i32, y: i32, w: i32, c: u32, sub: u32) {
+    pub fn paint(&self, g: &mut Canvas, x: i32, y: i32, w: i32, h: i32, c: u32, sub: u32) {
         let label = if self.len == 0 {
             "No notifications"
         } else {
             "Click to dismiss   /   Space clears all"
         };
-        g.text(x + 24, y + 65, label, 0, sub);
+        g.text(x + 24, y + TITLE_H + 14, label, 0, sub);
         for i in 0..self.len {
-            let v = y + 98 + i as i32 * 55;
-            g.rect(x + 15, v, w - 30, 48, 11, BLUE, 28);
-            g.rect(x + 30, v + 20, 8, 8, 4, BLUE, 256);
+            let v = y + 98 + i as i32 * 56;
+            if v + 48 > y + h - 14 {
+                break;
+            }
+            g.border_rect(x + 18, v, w - 36, 48, 12, BLUE, 26, BLUE, 52);
+            g.rect(x + 34, v + 20, 8, 8, 4, BLUE, 256);
             let s = self.entries[i].str();
-            let end = if w < 550 { 41 } else { 55 };
-            g.text(x + 48, v + 13, &s[..s.len().min(end)], 0, c);
+            let max_chars = ((w - 96) / 7).max(20) as usize;
+            g.text(x + 52, v + 14, &s[..s.len().min(max_chars)], 0, c);
         }
     }
     pub fn clear(&mut self) {
@@ -48,6 +51,28 @@ impl Inbox {
     }
 }
 impl Desk {
+    fn overview_rect(&self) -> (i32, i32, i32, i32) {
+        let pw = (self.w * 78 / 100).clamp(720, 960);
+        let ph = (self.h - BAR_H - 96).clamp(460, 620);
+        let px = (self.w - pw) / 2;
+        let py = BAR_H + ((self.h - BAR_H - ph) / 2).max(16);
+        (px, py, pw, ph)
+    }
+    fn quick_rect(&self) -> (i32, i32, i32, i32) {
+        let pw = 380;
+        let px = (self.w - pw - 12).max(12);
+        (px, BAR_H + 8, pw, 364)
+    }
+    fn menu_rect(&self) -> (i32, i32, i32, i32) {
+        (12, BAR_H + 8, 286, 324)
+    }
+    fn header_right_positions(&self) -> (i32, i32, i32) {
+        let (cx, _, _, _) = self.clock_rect();
+        let alerts_x = cx - 72;
+        let ctrl_x = alerts_x - 86;
+        let search_x = ctrl_x - 118;
+        (search_x, ctrl_x, alerts_x)
+    }
     pub(super) fn panel(&mut self, n: u8) {
         self.panel = if self.panel == n { 0 } else { n };
         self.drag = None;
@@ -60,13 +85,22 @@ impl Desk {
         })
     }
     pub(super) fn chrome(&self, g: &mut Canvas) {
-        g.rect(0, 0, 1024, 38, 0, 0x101932, 177);
-        for j in 0..3 {
-            g.rect(21 + j * 6, 17 - j * 4, 4, 10 + j * 4, 2, WHITE, 256)
+        g.rect(0, 0, self.w, BAR_H, 0, 0x0f1526, 192);
+        g.rect(0, BAR_H - 1, self.w, 1, 0, WHITE, 28);
+        // Active pill highlight for open panels
+        if self.panel == 1 {
+            g.border_rect(8, 5, 96, 28, 9, WHITE, 30, WHITE, 38);
+        } else if self.panel == 3 {
+            g.border_rect(198, 5, 96, 28, 9, WHITE, 30, WHITE, 38);
         }
-        g.text(49, 6, "Luma", 1, WHITE);
+        // Luma brand glyph
+        for j in 0..3 {
+            g.rect(20 + j * 6, 17 - j * 4, 4, 10 + j * 4, 2, 0x9ec0ff, 256)
+        }
+        g.text(46, 6, "Luma", 1, WHITE);
+        g.border_rect(112, 6, 78, 26, 8, WHITE, 16, WHITE, 22);
         g.text(
-            123,
+            124,
             9,
             if self.space == 0 {
                 "Desk 01"
@@ -76,33 +110,40 @@ impl Desk {
             0,
             WHITE,
         );
-        g.text(212, 9, "Overview", 0, WHITE);
-        g.text(639, 9, "Search   F12", 0, WHITE);
-        g.text(761, 9, "Controls", 0, WHITE);
-        g.text(850, 9, "Alerts", 0, WHITE);
+        g.text(210, 9, "Overview", 0, WHITE);
+
+        let (search_x, ctrl_x, alerts_x) = self.header_right_positions();
+        if self.panel == 2 {
+            g.border_rect(ctrl_x - 8, 5, 80, 28, 9, WHITE, 30, WHITE, 38);
+        }
+        g.text(search_x, 9, "Search  F12", 0, 0xdbe5fa);
+        g.text(ctrl_x, 9, "Controls", 0, WHITE);
+        g.text(alerts_x, 9, "Alerts", 0, WHITE);
         if self.notice.len != 0 {
-            g.rect(897, 11, 7, 7, 3, 0x79e6d3, 256)
+            g.rect(alerts_x + 48, 12, 7, 7, 3, 0x62e6c8, 256)
         }
         self.clock(g)
     }
     pub(super) fn header_click(&mut self, x: i32) {
-        match x {
-            8..=105 => self.panel(1),
-            106..=196 => {
-                self.panel = 0;
-                self.key(138)
-            }
-            197..=307 => self.panel(3),
-            624..=746 => {
-                self.panel = 0;
-                self.key(139)
-            }
-            747..=840 => self.panel(2),
-            841..=922 => {
-                self.panel = 0;
-                self.raise(7)
-            }
-            _ => self.panel = 0,
+        let (search_x, ctrl_x, alerts_x) = self.header_right_positions();
+        let (cx, _, _, _) = self.clock_rect();
+        if (8..=105).contains(&x) {
+            self.panel(1)
+        } else if (106..=196).contains(&x) {
+            self.panel = 0;
+            self.key(138)
+        } else if (197..=300).contains(&x) {
+            self.panel(3)
+        } else if x >= search_x - 10 && x < ctrl_x - 10 {
+            self.panel = 0;
+            self.key(139)
+        } else if x >= ctrl_x - 10 && x < alerts_x - 10 {
+            self.panel(2)
+        } else if x >= alerts_x - 10 && x < cx - 4 {
+            self.panel = 0;
+            self.raise(7)
+        } else {
+            self.panel = 0
         }
     }
     fn ordered(&self) -> impl Iterator<Item = usize> + '_ {
@@ -163,22 +204,47 @@ impl Desk {
     }
     pub(super) fn panel_click(&mut self, x: i32, y: i32) {
         match self.panel {
-            1 if (14..278).contains(&x) && (103..355).contains(&y) => {
-                self.action(((y - 103) / 42) as usize)
+            1 => {
+                let (px, py, pw, _) = self.menu_rect();
+                if x >= px + 10 && x < px + pw - 10 && y >= py + 58 && y < py + 310 {
+                    self.action(((y - (py + 58)) / 42) as usize)
+                } else {
+                    self.panel = 0
+                }
             }
-            2 if (652..1004).contains(&x) && (107..167).contains(&y) => {
-                self.action(((x - 652) / 118) as usize)
+            2 => {
+                let (px, py, pw, _) = self.quick_rect();
+                let card_w = (pw - 56) / 3;
+                if y >= py + 60 && y < py + 122 && x >= px + 18 && x < px + pw - 18 {
+                    let col = ((x - (px + 18)) / (card_w + 10)).clamp(0, 2) as usize;
+                    self.action(col)
+                } else if y >= py + 136 && y < py + 292 && x >= px + 18 && x < px + pw - 18 {
+                    self.action(3 + ((y - (py + 136)) / 52) as usize)
+                } else if y >= py + 302 && y < py + 350 && x >= px + 18 && x < px + pw - 18 {
+                    self.action(6)
+                } else {
+                    self.panel = 0
+                }
             }
-            2 if (652..1004).contains(&x) && (180..336).contains(&y) => {
-                self.action(3 + ((y - 180) / 52) as usize)
-            }
-            2 if (652..1004).contains(&x) && (349..397).contains(&y) => self.action(6),
-            3 if (130..894).contains(&x) && (140..210).contains(&y) => {
-                self.space = usize::from(x >= 512);
-                self.panel = 0
-            }
-            3 if (130..894).contains(&x) && (242..662).contains(&y) => {
-                self.action(((y - 242) / 70 * 2) as usize + usize::from(x >= 512))
+            3 => {
+                let (px, py, pw, ph) = self.overview_rect();
+                let mid = px + pw / 2;
+                let col_w = (pw - 76) / 2;
+                let card_left = px + 28;
+                let desk_y = py + 76;
+                let grid_y = py + 158;
+                if y >= desk_y && y < desk_y + 62 && x >= card_left && x < px + pw - 28 {
+                    self.space = usize::from(x >= mid);
+                    self.panel = 0
+                } else if y >= grid_y
+                    && y < py + ph - 20
+                    && x >= card_left
+                    && x < card_left + col_w * 2 + 20
+                {
+                    self.action(((y - grid_y) / 70 * 2) as usize + usize::from(x >= mid))
+                } else {
+                    self.panel = 0
+                }
             }
             _ => self.panel = 0,
         }
@@ -188,34 +254,28 @@ impl Desk {
             return;
         }
         let (x, y, w, h) = match self.panel {
-            1 => (12, 46, 267, 318),
-            2 => (634, 46, 378, 363),
-            _ => (101, 64, 822, 613),
+            1 => self.menu_rect(),
+            2 => self.quick_rect(),
+            _ => self.overview_rect(),
         };
         if self.panel == 3 {
-            g.rect(0, 38, 1024, 730, 0, 0x090e23, 124)
+            g.rect(0, BAR_H, self.w, self.h - BAR_H, 0, 0x070c1e, 145)
         }
-        for d in 1..6 {
-            g.rect(
-                x - 2 * d,
-                y - d + 6,
-                w + 4 * d,
-                h + 3 * d,
-                19 + d,
-                0x0a132b,
-                16,
-            )
-        }
+        g.shadow(x, y, w, h, 20);
         let dark = self.vol.theme == 1;
-        let (paper, c, sub, card) = if dark {
-            (0x172237, WHITE, 0xc2cde1, 0x243553)
+        let (paper, c, sub, card, stroke, stroke_a) = if dark {
+            (0x161f36, WHITE, 0xa8b8d6, 0x222f4d, 0x8eaeff, 62)
         } else {
-            (0xf8faff, INK, MUTED, PALE)
+            (0xf6f8fe, INK, MUTED, PALE, 0xffffff, 185)
         };
-        g.rect(x, y, w, h, 20, paper, 256);
+        g.border_rect(x, y, w, h, 20, paper, 250, stroke, stroke_a);
         if self.panel == 1 {
-            g.text(32, 61, "Luma   0.3", 1, c);
-            g.rect(31, 96, 228, 1, 0, sub, 52);
+            // KDE Plasma-inspired clean launcher
+            for j in 0..3 {
+                g.rect(x + 22 + j * 5, y + 26 - j * 3, 3, 8 + j * 3, 1, BLUE, 256)
+            }
+            g.text(x + 44, y + 16, "Luma   0.3", 1, c);
+            g.rect(x + 20, y + 49, w - 40, 1, 0, sub, 48);
             for (i, (label, hint)) in [
                 ("Settings", "F4"),
                 ("System monitor", "F8"),
@@ -227,84 +287,119 @@ impl Desk {
             .iter()
             .enumerate()
             {
-                let v = 113 + i as i32 * 42;
-                g.text(33, v, label, 0, c);
-                g.text(206, v, hint, 0, sub);
+                let v = y + 66 + i as i32 * 42;
+                if i % 2 == 0 {
+                    g.rect(x + 14, v - 4, w - 28, 34, 9, card, if dark { 110 } else { 140 });
+                }
+                g.text(x + 24, v + 3, label, 0, c);
+                let hw = Canvas::text_width(hint, 0) + 14;
+                g.border_rect(x + w - hw - 22, v, hw, 24, 6, card, 230, sub, 30);
+                g.text(x + w - hw - 15, v + 3, hint, 0, sub);
             }
         } else if self.panel == 2 {
-            g.text(656, 62, "Quick controls", 2, c);
+            // COSMIC-inspired quick controls with pill toggles
+            g.text(x + 22, y + 17, "Quick controls", 2, c);
+            let card_w = (w - 56) / 3;
             for i in 0..3 {
-                let a = 652 + 118 * i as i32;
+                let a = x + 18 + (card_w + 10) * i as i32;
                 let picked = self.vol.theme == i;
-                g.rect(a, 107, 108, 60, 14, if picked { BLUE } else { card }, 256);
+                g.border_rect(
+                    a,
+                    y + 60,
+                    card_w,
+                    60,
+                    14,
+                    if picked { BLUE } else { card },
+                    256,
+                    if picked { 0x8fb4ff } else { sub },
+                    if picked { 120 } else { 32 },
+                );
                 g.rect(
                     a + 12,
-                    120,
+                    y + 73,
                     15,
                     15,
                     7,
-                    [0xffb584, 0x6858bb, 0x30b79e][i],
+                    [0x6b9aff, 0x7664cc, 0x2ec49e][i],
                     256,
                 );
-                g.text(a + 12, 138, MODES[i], 0, if picked { WHITE } else { c });
+                g.text(a + 12, y + 92, MODES[i], 0, if picked { WHITE } else { c });
             }
             for (i, (label, on)) in [
-                ("4    Reduce motion", self.vol.reduced),
-                ("5    Large pointer", self.vol.large),
-                ("6    Local loopback", self.vol.online),
+                ("4   Reduce motion", self.vol.reduced),
+                ("5   Large pointer", self.vol.large),
+                ("6   Local loopback", self.vol.online),
             ]
             .iter()
             .enumerate()
             {
-                let v = 184 + i as i32 * 52;
-                g.text(658, v + 9, label, 1, c);
-                g.rect(
-                    934,
+                let v = y + 140 + i as i32 * 52;
+                g.text(x + 22, v + 9, label, 1, c);
+                let tx = x + w - 72;
+                g.border_rect(
+                    tx,
                     v + 7,
-                    53,
-                    29,
+                    52,
+                    28,
                     14,
-                    if *on { BLUE } else { 0x778397 },
+                    if *on { BLUE } else { 0x5c6882 },
                     256,
+                    WHITE,
+                    28,
                 );
-                g.rect(if *on { 961 } else { 938 }, v + 10, 23, 23, 11, WHITE, 256);
+                g.rect(if *on { tx + 26 } else { tx + 4 }, v + 10, 22, 22, 11, WHITE, 256);
             }
-            g.rect(652, 349, 340, 44, 12, card, 256);
-            g.text(672, 360, "All settings", 1, c);
-            g.text(951, 362, "F4", 0, sub);
+            g.border_rect(x + 18, y + 304, w - 36, 44, 12, card, 256, sub, 30);
+            g.text(x + 36, y + 315, "All settings", 1, c);
+            let fw = Canvas::text_width("F4", 0) + 14;
+            g.border_rect(x + w - fw - 32, y + 314, fw, 24, 6, paper, 210, sub, 30);
+            g.text(x + w - fw - 25, y + 317, "F4", 0, sub);
         } else {
-            g.text(133, 89, "Window overview", 2, c);
-            g.text(641, 97, "Select a window or switch desk", 0, sub);
+            // Responsive 2-column Window Overview
+            g.text(x + 28, y + 24, "Window overview", 2, c);
+            let hint = "Select a window or switch desk";
+            let hw = Canvas::text_width(hint, 0);
+            g.text(x + w - hw - 28, y + 32, hint, 0, sub);
+            let col_w = (w - 76) / 2;
             for i in 0..2 {
-                let a = 130 + i as i32 * 382;
+                let a = x + 28 + i as i32 * (col_w + 20);
                 let selected = self.space == i;
-                g.rect(a, 144, 368, 60, 16, if selected { BLUE } else { card }, 256);
+                g.border_rect(
+                    a,
+                    y + 76,
+                    col_w,
+                    58,
+                    15,
+                    if selected { BLUE } else { card },
+                    256,
+                    if selected { 0x98bcff } else { sub },
+                    if selected { 130 } else { 32 },
+                );
                 let n = self.windows.iter().filter(|w| w.desk == i).count();
                 g.text(
-                    a + 23,
-                    162,
+                    a + 22,
+                    y + 93,
                     fmt(format_args!("Desk 0{}     /     {} open", i + 1, n)).str(),
                     1,
                     if selected { WHITE } else { c },
                 );
             }
             for (j, i) in self.ordered().enumerate() {
-                let a = 130 + j as i32 % 2 * 382;
-                let b = 242 + j as i32 / 2 * 70;
-                g.rect(a, b, 368, 60, 14, card, 256);
-                g.icon(a + 10, b + 7, i);
-                g.text(a + 69, b + 17, APPS[i], 1, c);
-                g.text(
-                    a + 273,
-                    b + 20,
-                    if self.windows[i].desk == 0 {
-                        "Desk 01"
-                    } else {
-                        "Desk 02"
-                    },
-                    0,
-                    sub,
-                );
+                let a = x + 28 + (j as i32 % 2) * (col_w + 20);
+                let b = y + 158 + (j as i32 / 2) * 70;
+                if b + 58 > y + h - 18 {
+                    break;
+                }
+                g.border_rect(a, b, col_w, 58, 14, card, 256, sub, 34);
+                g.icon(a + 10, b + 6, i);
+                g.text(a + 68, b + 16, APPS[i], 1, c);
+                let dtag = if self.windows[i].desk == 0 {
+                    "Desk 01"
+                } else {
+                    "Desk 02"
+                };
+                let dtw = Canvas::text_width(dtag, 0);
+                g.text(a + col_w - dtw - 20, b + 19, dtag, 0, sub);
             }
         }
     }
@@ -314,38 +409,55 @@ impl Desk {
         x: i32,
         y: i32,
         w: i32,
+        _h: i32,
         c: u32,
         sub: u32,
         accent: u32,
     ) {
-        g.text(x + 25, y + 61, "Appearance", 2, c);
+        let dark = self.vol.theme == 1;
+        let card = if dark { 0x1f2842 } else { 0xedf1fa };
+        g.text(x + 24, y + TITLE_H + 14, "Appearance", 2, c);
+        let card_w = (w - 64) / 3;
         for (i, label) in MODES.iter().enumerate() {
-            let v = y + 95 + i as i32 * 35;
+            let a = x + 20 + (card_w + 12) * i as i32;
+            let v = y + 96;
             let active = self.vol.theme == i;
-            if active {
-                g.rect(x + 15, v, w - 30, 33, 10, accent, 32)
-            }
+            g.border_rect(
+                a,
+                v,
+                card_w,
+                92,
+                14,
+                if active {
+                    accent
+                } else {
+                    card
+                },
+                if active { 34 } else { 256 },
+                if active { accent } else { sub },
+                if active { 140 } else { 30 },
+            );
             g.rect(
-                x + 26,
-                v + 6,
-                33,
-                20,
-                6,
-                [0xe48b94, 0x393669, 0x329a9d][i],
+                a + 14,
+                v + 16,
+                card_w - 28,
+                32,
+                8,
+                [0x4c6ef5, 0x28294a, 0x2a8c8f][i],
                 256,
             );
             g.text(
-                x + 76,
-                v + 5,
-                fmt(format_args!("{}     {}", i + 1, label)).str(),
+                a + 14,
+                v + 58,
+                fmt(format_args!("{}   {}", i + 1, label)).str(),
                 0,
                 c,
             );
             if active {
-                g.text(x + w - 89, v + 5, "Active", 0, accent);
+                g.text(a + card_w - 62, v + 58, "Active", 0, accent);
             }
         }
-        g.text(x + 25, y + 209, "Accessibility", 1, c);
+        g.text(x + 24, y + 202, "Accessibility", 1, c);
         for (j, (label, on)) in [
             ("4    Reduce motion", self.vol.reduced),
             ("5    Large pointer", self.vol.large),
@@ -353,12 +465,15 @@ impl Desk {
         .iter()
         .enumerate()
         {
-            let v = y + 238 + 35 * j as i32;
-            g.text(x + 26, v, label, 0, c);
-            g.text(x + w - 82, v, if *on { "On" } else { "Off" }, 0, accent);
+            let v = y + 234 + 38 * j as i32;
+            g.border_rect(x + 20, v - 4, w - 40, 32, 9, card, 200, sub, 24);
+            g.text(x + 32, v + 2, label, 0, c);
+            let tx = x + w - 76;
+            g.border_rect(tx, v, 44, 22, 11, if *on { BLUE } else { 0x67748e }, 256, WHITE, 24);
+            g.rect(if *on { tx + 23 } else { tx + 3 }, v + 3, 16, 16, 8, WHITE, 256);
         }
-        g.rect(x + 25, y + 300, w - 50, 1, 0, sub, 56);
-        g.text(x + 25, y + 307, "System services", 1, c);
+        g.rect(x + 24, y + 318, w - 48, 1, 0, sub, 48);
+        g.text(x + 24, y + 326, "System services", 1, c);
         for (j, (label, value)) in [
             ("Storage", self.store.status()),
             (
@@ -374,9 +489,9 @@ impl Desk {
         .iter()
         .enumerate()
         {
-            let v = y + 339 + j as i32 * 31;
-            g.text(x + 25, v, label, 0, sub);
-            g.text(x + 233, v, value, 0, c);
+            let v = y + 356 + j as i32 * 30;
+            g.text(x + 26, v, label, 0, sub);
+            g.text(x + 220, v, value, 0, c);
         }
     }
 }

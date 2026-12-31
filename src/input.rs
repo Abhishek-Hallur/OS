@@ -30,17 +30,23 @@ pub struct Input {
     pub x: i32,
     pub y: i32,
     pub down: bool,
+    w: i32,
+    h: i32,
     shift: bool,
     ctrl: bool,
     packet: [u8; 3],
     n: usize,
 }
 impl Input {
-    pub fn new() -> Self {
+    pub fn new(width: i32, height: i32) -> Self {
+        let w = width.max(1);
+        let h = height.max(1);
         Self {
-            x: 810,
-            y: 460,
+            x: w / 2,
+            y: h / 2,
             down: false,
+            w,
+            h,
             shift: false,
             ctrl: false,
             packet: [0; 3],
@@ -62,8 +68,8 @@ impl Input {
             if self.n == 3 {
                 self.n = 0;
                 let [a, u, v] = self.packet;
-                self.x = (self.x + u as i32 - ((a & 16) as i32 * 16)).clamp(0, 1023);
-                self.y = (self.y - v as i32 + ((a & 32) as i32 * 8)).clamp(0, 767);
+                self.x = (self.x + u as i32 - ((a & 16) as i32 * 16)).clamp(0, self.w - 1);
+                self.y = (self.y - v as i32 + ((a & 32) as i32 * 8)).clamp(0, self.h - 1);
                 self.down = a & 1 != 0;
             }
             return Some(0);
