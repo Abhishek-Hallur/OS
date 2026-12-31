@@ -189,7 +189,7 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         if let Some(pos) = PREFERRED.iter().position(|&(pw, ph)| mw == pw && mh == ph) {
             return (0, pos);
         }
-        if area <= 1920 * 1080 {
+        if area <= 1920 * 1080 && mw % 8 == 0 {
             if mw * 10 >= mh * 14 {
                 return (1, usize::MAX - area);
             }
