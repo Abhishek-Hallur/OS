@@ -51,6 +51,98 @@ struct Gop {
 }
 pub const MAX_MODES: usize = 16;
 
+const BLOCK_IO_GUID: [u32; 4] = [0x964e_5b21, 0x11d2_6459, 0x398e_a000, 0x3b72_69c9];
+// Wait: bytes of 964e5b21-6459-11d2-8e39-00a0c969723b:
+// d1=0x964e5b21, d2=0x6459, d3=0x11d2, d4=[0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b]
+const BLOCK_IO_GUID_OK: [u32; 4] = [0x964e_5b21, 0x11d2_6459, 0xa000_398e, 0x3b72_69c9];
+#[repr(C)]
+struct BlockIoMedia {
+    media_id: u32,
+    removable: u8,
+    present: u8,
+    logical_part: u8,
+    read_only: u8,
+    write_caching: u8,
+    _pad: [u8; 3],
+    block_size: u32,
+}
+#[repr(C)]
+struct BlockIo {
+    revision: u64,
+    media: *const BlockIoMedia,
+    reset: usize,
+    read_blocks: unsafe extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *mut u8) -> usize,
+}
+
+fn disp_crc(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for b in data {
+        c ^= *b as u32;
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(c & 1));
+        }
+    }
+    !c
+}
+
+unsafe fn read_disk_display_pref(bs: *const usize) -> Option<(usize, usize)> {
+    let _ = BLOCK_IO_GUID;
+    let locate_buf: extern "efiapi" fn(usize, *const u32, usize, *mut usize, *mut *mut usize) -> usize =
+        transmute(*bs.add(3 + 36));
+    let handle_proto: extern "efiapi" fn(usize, *const u32, *mut *mut BlockIo) -> usize =
+        transmute(*bs.add(3 + 16));
+    let free: extern "efiapi" fn(*mut usize) -> usize = transmute(*bs.add(10));
+    let mut count: usize = 0;
+    let mut handles: *mut usize = core::ptr::null_mut();
+    // ByProtocol = 2
+    if locate_buf(2, BLOCK_IO_GUID_OK.as_ptr(), 0, &mut count, &mut handles) != 0
+        || handles.is_null()
+    {
+        return None;
+    }
+    let mut found = None;
+    let mut sec = [0u8; 512];
+    for i in 0..count {
+        let mut bio: *mut BlockIo = core::ptr::null_mut();
+        if handle_proto(*handles.add(i), BLOCK_IO_GUID_OK.as_ptr(), &mut bio) != 0
+            || bio.is_null()
+        {
+            continue;
+        }
+        let media = &*(*bio).media;
+        if media.present == 0 || media.logical_part != 0 || media.block_size != 512 {
+            continue;
+        }
+        if ((*bio).read_blocks)(bio, media.media_id, 0, 512, sec.as_mut_ptr()) != 0 {
+            continue;
+        }
+        if &sec[..18] != b"LUMA-VM-VOLUME-01\0" {
+            continue;
+        }
+        if ((*bio).read_blocks)(bio, media.media_id, 104, 512, sec.as_mut_ptr()) != 0 {
+            continue;
+        }
+        if &sec[..8] == b"LUMA-DSP" {
+            let expected = u32::from_le_bytes([sec[12], sec[13], sec[14], sec[15]]);
+            if disp_crc(&sec[..12]) == expected {
+                let w = u16::from_le_bytes([sec[8], sec[9]]) as usize;
+                let h = u16::from_le_bytes([sec[10], sec[11]]) as usize;
+                if w >= 640 && h >= 480 {
+                    log("DISK_PREF ");
+                    log_usize(w);
+                    log("x");
+                    log_usize(h);
+                    log("\n");
+                    found = Some((w, h));
+                    break;
+                }
+            }
+        }
+    }
+    free(handles);
+    found
+}
+
 pub struct Screen {
     pub fb: &'static mut [u32],
     pub stride: usize,
@@ -66,6 +158,7 @@ pub struct Screen {
 static mut MAP: [u64; 16384] = [0; 16384];
 pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
     let bs = *system.add(12) as *const usize;
+    let disk_pref = read_disk_display_pref(bs);
     let locate: extern "efiapi" fn(*const u32, usize, *mut *mut Gop) -> usize =
         transmute(*bs.add(3 + 37));
     let get: extern "efiapi" fn(&mut usize, *mut u64, &mut usize, &mut usize, &mut u32) -> usize =
@@ -107,10 +200,13 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         }
         (4, usize::MAX - area)
     };
-    let forced: Option<(usize, usize)> = option_env!("LUMA_MODE").and_then(|s| {
-        let (a, b) = s.split_once('x')?;
-        Some((a.parse().ok()?, b.parse().ok()?))
+    let forced: Option<(usize, usize)> = disk_pref.or_else(|| {
+        option_env!("LUMA_MODE").and_then(|s| {
+            let (a, b) = s.split_once('x')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
     });
+    let mut matched_forced = forced.is_none();
     let mut best: Option<((u8, usize), u32)> = None;
     let mut modes = [(0u16, 0u16); MAX_MODES];
     let mut mode_count = 0usize;
@@ -135,6 +231,7 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
                     mode_count += 1;
                 }
                 let score = if forced == Some((mw, mh)) {
+                    matched_forced = true;
                     (0, 0)
                 } else if forced.is_some() {
                     let (r, v) = rank(mw, mh);
@@ -147,6 +244,9 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
                 }
             }
         }
+    }
+    if !matched_forced {
+        log("GOP_FALLBACK\n");
     }
     if let Some((_, best_id)) = best {
         if best_id != mode().id {

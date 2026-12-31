@@ -768,6 +768,7 @@ impl Desk {
                                 self.vol.pref_w = mw;
                                 self.vol.pref_h = mh;
                             }
+                            let _ = self.store.save_display(self.vol.pref_w, self.vol.pref_h);
                             log("RES\n");
                         }
                     }

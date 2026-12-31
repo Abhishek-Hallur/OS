@@ -141,6 +141,24 @@ impl Storage {
             "RAM only"
         }
     }
+    pub fn save_display(&mut self, w: u16, h: u16) -> bool {
+        let Some(disk) = self.disk.as_mut() else {
+            return false;
+        };
+        let mut sec = [0u8; 512];
+        sec[..8].copy_from_slice(b"LUMA-DSP");
+        sec[8..10].copy_from_slice(&w.to_le_bytes());
+        sec[10..12].copy_from_slice(&h.to_le_bytes());
+        let sum = crc(&sec[..12]);
+        sec[12..16].copy_from_slice(&sum.to_le_bytes());
+        if disk.transfer(104, &mut sec, true) {
+            log("DISK_PREF_SAVED\n");
+            true
+        } else {
+            log("DISK_PREF_FAIL\n");
+            false
+        }
+    }
     pub fn mount(&mut self, v: &mut Volume) {
         let Some(disk) = self.disk.as_mut() else {
             return;
