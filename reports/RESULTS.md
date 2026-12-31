@@ -1,6 +1,6 @@
 # VM validation and measured limits
 
-Tested build SHA-256 `8e940d464acfafcd1a5f0ac221ac8ec1d9bd67bda177984005ec219d980f255a`. ISO size 8,437,760 bytes. EFI payload 1,888,768 bytes. These file sizes do not measure working memory.
+Release SHA-256 `9976afd734cbb79ca15ff198774ffa0a0d267912d3ad5dea19ac10b70b6367a3`. Benchmark build SHA-256 `8e940d464acfafcd1a5f0ac221ac8ec1d9bd67bda177984005ec219d980f255a`. The only change after timing was clearing eight checkout-dependent CodeView identifier bytes. Executable code and data were unchanged. ISO size 8,437,760 bytes. EFI payload 1,888,768 bytes. These file sizes do not measure working memory.
 
 ## Compatibility matrix
 

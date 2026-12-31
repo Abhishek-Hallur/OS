@@ -38,7 +38,13 @@ sp.run([rust/'bin/rustc.exe',*(['--cfg','fault_probe'] if probe else []),'--edit
         '-C','opt-level=3','-C','panic=abort','-C','lto=fat','-C','codegen-units=1',
         '-C','link-arg=/timestamp:0','src/main.rs','-o',efi],check=True)
 # FAT16, 512 byte clusters, two mirrored allocation tables.
-data=efi.read_bytes()
+data=bytearray(efi.read_bytes())
+# LLD includes a checkout-dependent CodeView GUID even with timestamp zero.
+# No symbol database ships with the ISO. Clear only this linker's GUID prefix.
+tag=data.find(b'LLD PDB.\x01\0\0\0'+efi.stem.encode()+b'.pdb\0')
+if tag>=12 and data[tag-12:tag-8]==b'RSDS':
+    data[tag-8:tag]=bytes(8)
+    efi.write_bytes(data)
 n=(len(data)+511)//512
 assert n<16200
 fat=bytearray(16384*512)
