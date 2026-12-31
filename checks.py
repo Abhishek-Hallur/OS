@@ -31,6 +31,8 @@ def regression(send,wait):
     snap('movie')
     snap('motion')
     keys('spc')
+    keys('f5 f6 f7 f8 spc')
+    snap('alerts')
     from PIL import Image,ImageChops
     # Compare the rendered Writer and shell glyphs using the actual font masks.
     atlas=Path('out/font').read_bytes()
@@ -51,6 +53,7 @@ def regression(send,wait):
     assert ImageChops.difference(clip('movie'),clip('motion')).getbbox()
     trace=Path('out/boot.log').read_text()
     assert trace.count('ECHO')==4,trace
-    for token in ['WX','FAT12','CHECKSUM','FILE','Writer','EDIT','Terminal','SHELL','THEME','DESK','Search','Files','CLICK']:
+    for token in ['WX','FAT12','CHECKSUM','FILE','Writer','EDIT','Terminal','SHELL','THEME','DESK','Search','Files','CLICK','Tasks','Software','Monitor','Alerts']:
         assert token in trace,(token,trace)
     assert '!' not in trace and 'PANIC' not in trace
+

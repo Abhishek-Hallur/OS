@@ -1,0 +1,7 @@
+ENTRY
+EXIT
+WX
+GDT
+PAGING
+IST1
+PAGE_FAULT address=0 error=0 rip=9b77844

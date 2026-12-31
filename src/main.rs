@@ -7,6 +7,7 @@ mod gfx;
 mod hal;
 mod input;
 mod net;
+mod segments;
 mod task;
 mod vm;
 use core::arch::asm;
@@ -27,6 +28,8 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
     let guard = screen.pool.alloc(17).unwrap();
     init(&mut screen.pool, guard);
     log("PAGING\n");
+    #[cfg(fault_probe)]
+    asm!("xor rax,rax","mov rax,[rax]",out("rax")_);
     input::start();
     let mut io = input::Input::new();
     task::setup(guard + 4096, 65536);

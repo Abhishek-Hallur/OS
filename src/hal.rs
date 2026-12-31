@@ -140,17 +140,23 @@ pub unsafe fn init(pool: &mut Pool, guard: usize) {
     }
     crate::vm::protect(&mut t.0, pool, guard);
     asm!("mov cr3, {}",in(reg)base);
+    crate::segments::install(pool.alloc(4).unwrap());
     let cs: u16;
     asm!("mov {0:x},cs",out(reg)cs);
     for i in 0..256 {
-        let a = if i == 32 {
+        let a = if i == 14 {
+            crate::segments::page_fault as *const ()
+        } else if i == 32 {
             tick as *const ()
         } else if i == 129 {
             yield_worker as *const ()
         } else {
             fault as *const ()
         } as u128;
-        IDT[i] = (a & 65535) | ((cs as u128) << 16) | (0x8e00 << 32) | ((a & !65535) << 32);
+        IDT[i] = (a & 65535)
+            | ((cs as u128) << 16)
+            | ((if i < 32 { 0x8e01u128 } else { 0x8e00 }) << 32)
+            | ((a & !65535) << 32);
     }
     let desc = [4095u64 | ((&raw const IDT as u64) << 16), 0];
     asm!("lidt [{}]",in(reg)&desc);

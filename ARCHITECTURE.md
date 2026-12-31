@@ -4,7 +4,7 @@
 
 The ISO contains a UEFI El Torito catalog pointing to a FAT16 image and EFI/BOOT/BOOTX64.EFI. build.py writes those structures directly. verify.py follows the path and allocation chain, compares every payload byte and checks the PE architecture and subsystem. EDK II loads the relocatable image. Luma has no Linux, BSD or third-party kernel beneath it.
 
-src/hal.rs locates GOP, queries supported modes and requests 1024 by 768. It captures the memory map and retries ExitBootServices after a stale key. No firmware calls follow successful exit. It retains the boot stack and GDT, installs its own CR3 and IDT, remaps the PIC, unmasks only IRQ0 and programs a nominal 100 Hz PIT. Unexpected interrupts print an exclamation mark to QEMU port E9 and halt. A Rust panic prints PANIC and halts.
+src/hal.rs locates GOP, queries supported modes and requests 1024 by 768. It captures the memory map and retries ExitBootServices after a stale key. No firmware calls follow successful exit. It retains the boot stack, installs its own CR3, GDT, TSS and IDT, remaps the PIC, unmasks only IRQ0 and programs a nominal 100 Hz PIT. Exceptions select IST1, a separate 16 KiB emergency stack. Page faults report the fault address, error code and instruction pointer before halting. Other unexpected interrupts print an exclamation mark to QEMU port E9 and halt. A Rust panic prints PANIC and halts.
 
 ## Memory and isolation
 
