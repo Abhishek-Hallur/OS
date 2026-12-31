@@ -32,7 +32,7 @@ with (out/'font').open('wb') as f:
             ImageDraw.Draw(im).text((1,size+1),c,font=font,anchor='ls',fill=255)
             f.write(bytes([round(font.getlength(c))])+im.tobytes())
 # Compile standalone PE32+ processes. They have no EFI calls, imports or runtime.
-for name in ['calc','words']:
+for name in ['calc','words']+(['probe'] if 'isolation' in sys.argv else []):
     sp.run([rust/'bin/rustc.exe','--edition=2021','--target',target,'--sysroot',sysroot,
         '-C','linker='+str(rust/'lib/rustlib'/host/'bin/rust-lld.exe'),
         '-C','opt-level=s','-C','panic=abort','-C','lto=fat','-C','codegen-units=1',
@@ -92,6 +92,7 @@ pack_into('<H',v,28,-sum(unpack('<16H',v))&65535)
 put(19,0,v+pack('<B5xHI',136,16384,24))
 for i,e in enumerate('<>'):put(20+i,0,pack(e+'BBIHxx',1,0,22,1))
 put(22,0,r+record(22,2048,b'\1',2)+record(19,2048,b'BOOT.CAT;1')+record(24,len(fat),b'EFI.IMG;1'))
-(out/('Fault.iso' if probe else 'Isolation.iso' if userprobe else 'Luma.iso')).write_bytes(iso)
+(out/('Fault.iso' if probe else 'Isolation.iso' if userprobe else 'Luma-0.3.iso')).write_bytes(iso)
 print('EFI',len(data),'ISO',len(iso))
+
 

@@ -3,7 +3,7 @@ from pathlib import Path
 from struct import unpack_from
 import hashlib,os
 os.chdir(Path(__file__).resolve().parent)
-iso=Path('out/Luma.iso').read_bytes()
+iso=Path('out/Luma-0.3.iso').read_bytes()
 def number(data,index,fmt='<H'):return unpack_from(fmt,data,index)[0]
 assert iso[32768:32775]==b'\x01CD001\x01'
 assert number(iso,32768+80,'<I')*2048==len(iso)
@@ -35,3 +35,4 @@ assert image[:length]==Path('out/BOOTX64.EFI').read_bytes()
 pe=number(image,60,'<I')
 assert number(image,pe+4)==0x8664 and number(image,pe+24+68)==10
 print('UEFI image verified',hashlib.sha256(iso).hexdigest())
+

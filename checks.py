@@ -59,10 +59,11 @@ def regression(send,wait):
     box=(250,300,605,436)
     def clip(name):return Image.open('out/'+name+'.ppm').crop(box)
     assert ImageChops.difference(clip('still'),clip('motion')).getbbox()
-    trace=Path('out/boot.log').read_text()
+    trace=Path('out/check-03.log').read_text()
     assert trace.count('ECHO')==4,trace
     for token in ['REMOVED','NOT_INSTALLED','INSTALLED','CALC_EXIT','WORDS_EXIT','PLAYBACK','WX','FAT12','CHECKSUM','FILE','Writer','EDIT','Terminal','SHELL','THEME','DESK','Search','Files','CLICK','Tasks','Software','Monitor','Alerts']:
         assert token in trace,(token,trace)
     assert '!' not in trace and 'PANIC' not in trace
+
 
 

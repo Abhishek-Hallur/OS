@@ -11,5 +11,6 @@ for mode in ['small','normal']*3:
 with p.open() as f:rows=list(csv.reader(f))[1:]
 for m in ['96','192']:
     print(m,[median(int(r[i]) for r in rows if r[0]==m) for i in range(1,5)])
-print(hashlib.sha256(Path('out/Luma.iso').read_bytes()).hexdigest())
+print(hashlib.sha256(Path('out/Luma-0.3.iso').read_bytes()).hexdigest())
+
 

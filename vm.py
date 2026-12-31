@@ -3,10 +3,10 @@ import subprocess as sp,os,time,sys
 from pathlib import Path
 os.chdir(Path(__file__).resolve().parent)
 q=Path(os.getenv('LUMA_QEMU','C:/Program Files/qemu'))
-log=Path('out/boot.log')
+log=Path('out/interactive-03.log' if 'run' in sys.argv else 'out/check-03.log')
 log.write_bytes(b'')
-Path('out/firmware.fd').write_bytes((q/'share/edk2-i386-vars.fd').read_bytes()+(q/'share/edk2-x86_64-code.fd').read_bytes())
-args=[q/'qemu-system-x86_64.exe','-accel','tcg,thread=single','-m','192','-smp','1','-nic','none','-no-reboot','-boot','d','-vga','std','-bios','out/firmware.fd','-cdrom','out/Luma.iso','-debugcon','file:out/boot.log','-monitor','stdio','-serial','none','-display','none']
+Path('out/firmware-03.fd').write_bytes((q/'share/edk2-i386-vars.fd').read_bytes()+(q/'share/edk2-x86_64-code.fd').read_bytes())
+args=[q/'qemu-system-x86_64.exe','-accel','tcg,thread=single','-m','192','-smp','1','-nic','none','-no-reboot','-boot','d','-vga','std','-bios','out/firmware-03.fd','-cdrom','out/Luma-0.3.iso','-debugcon','file:'+log.as_posix(),'-monitor','stdio','-serial','none','-display','none']
 if ('run' in sys.argv or 'volume' in sys.argv) and 'volatile' not in sys.argv:
     # Never accept an arbitrary disk path. Automated tests have their own sandbox.
     disk=Path('out/session.lfs' if 'run' in sys.argv else 'out/test-volume.lfs')
@@ -25,8 +25,8 @@ if ('run' in sys.argv or 'volume' in sys.argv) and 'volatile' not in sys.argv:
         if f.read(len(marker))!=marker:raise ValueError('unmarked volume')
     args.extend(['-drive',f'file={disk.as_posix()},format=raw,if=none,id=local,cache=writeback',
                  '-device','virtio-blk-pci,drive=local,disable-modern=on,addr=06.0,serial=LUMA_LOCAL_V1'])
-if 'fault' in sys.argv:args[args.index('out/Luma.iso')]='out/Fault.iso'
-if 'isolation' in sys.argv:args[args.index('out/Luma.iso')]='out/Isolation.iso'
+if 'fault' in sys.argv:args[args.index('out/Luma-0.3.iso')]='out/Fault.iso'
+if 'isolation' in sys.argv:args[args.index('out/Luma-0.3.iso')]='out/Isolation.iso'
 if 'q35' in sys.argv:args.extend(['-machine','q35'])
 if 'debug' in sys.argv: args.extend(['-d','int','-D','out/irq.log'])
 if 'smp' in sys.argv:args[args.index('-smp')+1]='2'
@@ -54,6 +54,7 @@ try:
         wait('FAULTS_CONTAINED')
         wait('USER_OK')
         wait('CODEC_OK')
+        wait('SYSCALL_OK')
         wait('VOLUME_UNIT_OK')
         assert log.read_text().count('APP_STOP')==3
     if 'run' in sys.argv:
@@ -105,6 +106,8 @@ finally:
             p.kill()
             p.wait()
     print(log.read_text())
+
+
 
 
 

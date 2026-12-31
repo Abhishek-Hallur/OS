@@ -12,6 +12,7 @@ mod media;
 mod net;
 mod process;
 mod segments;
+mod services;
 mod smp;
 mod storage;
 mod task;

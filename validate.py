@@ -29,5 +29,6 @@ for name in ['record','recover','remount']:
 print(run('lifecycle_test.py',150))
 print(run('bench.py',180)[-200:])
 (report/'final.csv').write_bytes(Path('out/bench.csv').read_bytes())
-(report/'validated.sha256').write_text(hashlib.sha256(Path('out/Luma.iso').read_bytes()).hexdigest()+'  Luma.iso\n')
+(report/'validated.sha256').write_text(hashlib.sha256(Path('out/Luma-0.3.iso').read_bytes()).hexdigest()+'  Luma-0.3.iso\n')
+
 

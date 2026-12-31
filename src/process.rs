@@ -12,6 +12,7 @@ const WORDS: &[u8] = include_bytes!("../out/words.exe");
 #[derive(Clone, Copy)]
 struct Process {
     root: usize,
+    heap: usize,
     entry: usize,
     io: usize,
 }
@@ -95,12 +96,16 @@ unsafe fn load(pool: &mut Pool, image: &[u8]) -> Option<Process> {
         return None;
     }
     let io = pool.alloc(10)?;
-    map(pt, 256, io as u64 | 5 | NX);
+    // Only the legacy calculator consumes directly mapped argument bytes.
+    if core::ptr::eq(image, CALC) {
+        map(pt, 256, io as u64 | 5 | NX);
+    }
     map(pt, 257, (io + 4096) as u64 | 7 | NX);
     for i in 0..8 {
         map(pt, 504 + i, (io + 8192 + i * 4096) as u64 | 7 | NX)
     }
     Some(Process {
+        heap: pool.alloc(crate::services::PAGES)?,
         root,
         entry: BASE + entry,
         io,
@@ -111,7 +116,7 @@ pub const NAMES: [&str; 2] = ["calc", "wc"];
 static mut ARENA: [usize; 2] = [0; 2];
 pub unsafe fn init(pool: &mut Pool) {
     for i in 0..2 {
-        ARENA[i] = pool.alloc(24).unwrap();
+        ARENA[i] = pool.alloc(36).unwrap();
         assert!(set(i, true))
     }
     log("PE_LOADED\n");
@@ -124,9 +129,9 @@ pub fn set(i: usize, installed: bool) -> bool {
             return true;
         }
         APPS[i] = None;
-        core::ptr::write_bytes(ARENA[i] as *mut u8, 0, 24 * 4096);
+        core::ptr::write_bytes(ARENA[i] as *mut u8, 0, 36 * 4096);
         if installed {
-            let mut pages = Pool::reserved(ARENA[i], 24);
+            let mut pages = Pool::reserved(ARENA[i], 36);
             APPS[i] = load(&mut pages, BINARIES[i]);
             if APPS[i].is_none() {
                 return false;
@@ -160,11 +165,15 @@ pub fn run(id: usize, s: &str) -> Text<96> {
         buf.fill(0);
         buf[..4].copy_from_slice(&(s.len() as u32).to_le_bytes());
         buf[4..4 + s.len()].copy_from_slice(s.as_bytes());
+        crate::services::begin(p.root + 3 * 4096, p.io, p.heap, s.len());
         let n = enter_user(p.root, p.entry, BASE + 0x200000 - 40);
+        crate::services::finish();
         if n <= 96 {
             if let Ok(value) = core::str::from_utf8(&buf[4096..4096 + n]) {
                 result.set(value);
-                log(if id == 0 {
+                log(if cfg!(user_probe) && s == "abc" && id == 0 {
+                    "PROBE_EXIT\n"
+                } else if id == 0 {
                     "CALC_EXIT\n"
                 } else {
                     "WORDS_EXIT\n"
@@ -246,7 +255,28 @@ global_asm!(
     "test byte ptr [rsp+8],3",
     "jz fault",
     "cmp rax,1",
-    "jne user_abort",
+    "je exit_reply",
+    "cld",
+    "push rcx",
+    "push rdx",
+    "push r8",
+    "push r9",
+    "push r10",
+    "push r11",
+    "sub rsp,552",
+    "fxsave64 [rsp+32]",
+    "mov rcx,rax",
+    "call dispatch_service",
+    "fxrstor64 [rsp+32]",
+    "add rsp,552",
+    "pop r11",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rdx",
+    "pop rcx",
+    "iretq",
+    "exit_reply:",
     "mov rax,rdx",
     "jmp user_resume",
     ".global invalid_instruction",
@@ -290,6 +320,13 @@ global_asm!(
 pub unsafe fn probe() {
     let p = APPS[0].unwrap();
     let saved = p.entry;
+    let mut pages = Pool::reserved(ARENA[0], 36);
+    APPS[0] = Some(load(&mut pages, include_bytes!("../out/probe.exe")).unwrap());
+    for _ in 0..32 {
+        assert!(run(0, "abc").str() == "OK")
+    }
+    log("SYSCALL_OK\n");
+    assert!(set(0, false) && set(0, true));
     // Nonpresent page, supervisor-only kernel page and non-executable input.
     for ip in [0usize, 0x200000, BASE + 0x100000] {
         APPS[0].as_mut().unwrap().entry = ip;

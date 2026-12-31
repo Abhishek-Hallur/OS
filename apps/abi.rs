@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use core::arch::asm;
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo)->!{exit(4097)}
