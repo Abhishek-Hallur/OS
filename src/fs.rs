@@ -57,19 +57,24 @@ pub struct File {
     pub name: Text<24>,
     pub data: Text<2048>,
     pub trash: bool,
+    pub locked: bool,
 }
 pub struct Volume {
     pub files: [File; 8],
 }
 impl Volume {
-    pub fn new() -> Self {
-        let mut v = Self {
+    pub fn empty() -> Self {
+        Self {
             files: [File {
                 name: Text::empty(),
                 data: Text::empty(),
                 trash: false,
+                locked: false,
             }; 8],
-        };
+        }
+    }
+    pub fn new() -> Self {
+        let mut v = Self::empty();
         crate::fat::import(include_bytes!("../out/seed.img"), &mut v).expect("bad boot volume");
         crate::hal::log("FAT12\n");
         v
@@ -80,7 +85,11 @@ impl Volume {
             .position(|f| f.name.len > 0 && f.name.str() == s)
     }
     pub fn valid(&self, s: &str) -> bool {
-        !s.is_empty() && s.len() <= 24 && !s.contains('/') && self.find(s).is_none()
+        !s.is_empty()
+            && s.len() <= 24
+            && s.bytes().all(|c| (32..127).contains(&c))
+            && s.split('/').all(|x| !matches!(x, "" | "." | ".."))
+            && self.find(s).is_none()
     }
     pub fn add(&mut self, name: &str, s: &str) -> Option<usize> {
         if !self.valid(name) {

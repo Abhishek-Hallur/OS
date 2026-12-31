@@ -22,6 +22,7 @@ pub struct Desk {
     frames: u64,
     last: u64,
     anim: u64,
+    store: crate::storage::Storage,
     vol: Volume,
     sel: usize,
     doc: usize,
@@ -40,7 +41,9 @@ pub struct Desk {
     packets: u64,
 }
 impl Desk {
-    pub fn new(ram: usize) -> Self {
+    pub fn new(ram: usize, mut store: crate::storage::Storage) -> Self {
+        let mut vol = Volume::new();
+        store.mount(&mut vol);
         let mut s = Self {
             windows: [Window {
                 x: 84,
@@ -57,7 +60,8 @@ impl Desk {
             frames: 0,
             last: 0,
             anim: 0,
-            vol: Volume::new(),
+            vol,
+            store,
             sel: 0,
             doc: 0,
             cursor: 0,
@@ -76,8 +80,20 @@ impl Desk {
         };
         s.windows[0].desk = 0;
         s.output.set("Luma shell   /   Type help for commands.");
-        s.notice.set("Session started. Files are stored in RAM.");
+        s.notice
+            .set(fmt(format_args!("Session started   /   {}", s.store.status())).str());
+        if let Some(i) = s.vol.files.iter().position(|f| !f.trash && f.name.len > 0) {
+            s.doc = i;
+            s.sel = i
+        }
         s
+    }
+    pub fn save(&mut self) {
+        if !self.store.sync(&self.vol) {
+            self.notice
+                .set("Save failed. Changes remain in memory only.");
+            self.raise(7)
+        }
     }
     fn top(&self) -> usize {
         self.order
@@ -88,6 +104,18 @@ impl Desk {
             .unwrap_or(11)
     }
     fn raise(&mut self, i: usize) {
+        if i == 1 && (self.vol.files[self.doc].name.len == 0 || self.vol.files[self.doc].trash) {
+            if let Some(j) =
+                (1..=9).find_map(|n| self.vol.add(fmt(format_args!("Note{}.txt", n)).str(), ""))
+            {
+                self.doc = j;
+                self.cursor = 0
+            } else {
+                self.notice.set("No free slot. Empty Trash first.");
+                self.raise(7);
+                return;
+            }
+        }
         if !self.enabled[i] {
             self.notice.set("Enable this app in Software.");
             self.raise(7);
@@ -193,7 +221,7 @@ impl Desk {
                     {
                         self.sel = i
                     } else {
-                        self.notice.set("RAM volume full.");
+                        self.notice.set("Volume full.");
                         self.mode = 0;
                         self.raise(7);
                         return;
@@ -206,6 +234,16 @@ impl Desk {
         }
         let f = &mut self.vol.files[self.sel];
         let valid = f.name.len > 0 && f.trash == self.trash;
+        if valid && c == b'p' {
+            f.locked = !f.locked;
+            log("ATTR\n");
+            return;
+        }
+        if valid && f.locked && (c == 144 || c == b'r') {
+            self.notice.set("Read only. Press P in Files to unlock.");
+            self.raise(7);
+            return;
+        }
         match c {
             b't' => {
                 self.trash = !self.trash;
@@ -307,6 +345,11 @@ impl Desk {
                 0 => self.files(c),
                 1 => {
                     let f = &mut self.vol.files[self.doc];
+                    if f.locked && !matches!(c, 140 | 141) {
+                        self.notice.set("Read only. Press P in Files to unlock.");
+                        self.raise(7);
+                        return;
+                    }
                     let p = &mut self.cursor;
                     match c {
                         140 => *p = p.saturating_sub(1),
@@ -576,7 +619,7 @@ impl Desk {
                         accent,
                     );
                     g.text(a + 110, b, "+ New file", 0, accent);
-                    g.text(x + w - 128, b, "RAM volume", 0, sub);
+                    g.text(x + w - 128, b, self.store.status(), 0, sub);
                     for (k, (j, f)) in self
                         .vol
                         .files
@@ -605,7 +648,9 @@ impl Desk {
                         g.text(
                             x + w - 220,
                             v,
-                            if f.name.str().ends_with(".md") {
+                            if f.locked {
+                                "Read only"
+                            } else if f.name.str().ends_with(".md") {
                                 "Markdown"
                             } else {
                                 "Plain text"
@@ -629,7 +674,7 @@ impl Desk {
                             if self.trash {
                                 "Enter   Restore      Del   Erase"
                             } else {
-                                "Enter   Open       R   Rename       D   Copy       Del   Trash"
+                                "Enter  Open    R  Move    D  Copy    P  Lock    Del  Trash"
                             },
                             0,
                             sub,
@@ -721,7 +766,8 @@ impl Desk {
                             a,
                             y + 399,
                             fmt(format_args!(
-                                "RAM   /   {} of 2048 bytes   /   cursor {}",
+                                "{}   /   {} of 2048 bytes   /   cursor {}",
+                                self.store.status(),
                                 s.len(),
                                 pos
                             ))

@@ -1,0 +1,174 @@
+//! Two alternating generations. Write and flush the body before publishing
+//! its commit sector. A failed mount or write disables all subsequent writes.
+use crate::{
+    block::Disk,
+    fs::Volume,
+    hal::{log, Pool},
+};
+const SIZE: usize = 17408;
+const MAGIC: &[u8; 8] = b"LUMA-FS1";
+const STRIDE: usize = 2080;
+fn crc(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for b in data {
+        c ^= *b as u32;
+        for _ in 0..8 {
+            c = (c >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(c & 1))
+        }
+    }
+    !c
+}
+fn encode(v: &Volume, d: &mut [u8]) {
+    d.fill(0);
+    for (f, slot) in v.files.iter().zip(d.chunks_exact_mut(STRIDE)) {
+        if f.name.len == 0 {
+            continue;
+        }
+        slot[0] = f.name.len as u8;
+        slot[1] = f.trash as u8 | (f.locked as u8) << 1;
+        slot[2..4].copy_from_slice(&(f.data.len as u16).to_le_bytes());
+        slot[4..4 + f.name.len].copy_from_slice(f.name.str().as_bytes());
+        slot[32..32 + f.data.len].copy_from_slice(f.data.str().as_bytes())
+    }
+}
+fn decode(d: &[u8]) -> Option<Volume> {
+    let mut v = Volume::empty();
+    for (i, slot) in d.chunks_exact(STRIDE).take(8).enumerate() {
+        let n = slot[0] as usize;
+        if n == 0 {
+            continue;
+        }
+        let m = u16::from_le_bytes([slot[2], slot[3]]) as usize;
+        if n > 24 || m > 2048 || slot[1] > 3 {
+            return None;
+        }
+        let name = core::str::from_utf8(&slot[4..4 + n]).ok()?;
+        let data = core::str::from_utf8(&slot[32..32 + m]).ok()?;
+        if !v.valid(name) {
+            return None;
+        }
+        let f = &mut v.files[i];
+        f.name.set(name);
+        f.data.set(data);
+        if f.data.len != m || f.name.len != n {
+            return None;
+        }
+        f.trash = slot[1] & 1 != 0;
+        f.locked = slot[1] & 2 != 0;
+    }
+    Some(v)
+}
+pub struct Storage {
+    disk: Option<Disk>,
+    generation: u64,
+    body: &'static mut [u8],
+    failed: bool,
+}
+impl Storage {
+    pub unsafe fn new(pool: &mut Pool) -> Self {
+        let body = core::slice::from_raw_parts_mut(pool.alloc(5).unwrap() as *mut u8, SIZE);
+        Self {
+            disk: Disk::attach(pool),
+            generation: 0,
+            body,
+            failed: false,
+        }
+    }
+    pub fn status(&self) -> &'static str {
+        if self.failed {
+            "Save disabled"
+        } else if self.disk.is_some() {
+            "Local disk"
+        } else {
+            "RAM only"
+        }
+    }
+    pub fn mount(&mut self, v: &mut Volume) {
+        let Some(disk) = self.disk.as_mut() else {
+            return;
+        };
+        let mut bad = false;
+        for slot in 0..2 {
+            let mut h = [0u8; 512];
+            let lba = 8 + slot * 48;
+            if !disk.transfer(lba, &mut h, false) {
+                self.failed = true;
+                break;
+            }
+            if h.iter().all(|b| *b == 0) {
+                continue;
+            }
+            let seq = u64::from_le_bytes(h[8..16].try_into().unwrap());
+            if &h[..8] != MAGIC
+                || h[20..24] != crc(&h[..20]).to_le_bytes()
+                || seq % 2 != slot
+                || seq == 0
+            {
+                bad = true;
+                continue;
+            }
+            if !disk.transfer(lba + 1, self.body, false) {
+                self.failed = true;
+                break;
+            }
+            if h[16..20] != crc(self.body).to_le_bytes() {
+                bad = true;
+                continue;
+            }
+            let Some(vol) = decode(self.body) else {
+                bad = true;
+                continue;
+            };
+            if seq > self.generation {
+                *v = vol;
+                self.generation = seq
+            }
+        }
+        if bad && self.generation == 0 {
+            self.failed = true
+        }
+        if self.failed {
+            log("VOLUME_ERROR\n")
+        } else if bad {
+            log("RECOVERED\n")
+        } else if self.generation > 0 {
+            log("RESTORED\n")
+        } else {
+            log("EMPTY_VOLUME\n")
+        }
+        encode(v, self.body)
+    }
+    pub fn sync(&mut self, v: &Volume) -> bool {
+        if self.failed || self.disk.is_none() {
+            return true;
+        }
+        // Byte comparison avoids treating a checksum collision as an unchanged file.
+        let mut scratch = [0u8; SIZE];
+        encode(v, &mut scratch);
+        if self.body == scratch {
+            return true;
+        }
+        let Some(seq) = self.generation.checked_add(1) else {
+            self.failed = true;
+            return false;
+        };
+        let lba = 8 + (seq % 2) * 48;
+        let mut h = [0u8; 512];
+        h[..8].copy_from_slice(MAGIC);
+        h[8..16].copy_from_slice(&seq.to_le_bytes());
+        h[16..20].copy_from_slice(&crc(&scratch).to_le_bytes());
+        let sum = crc(&h[..20]);
+        h[20..24].copy_from_slice(&sum.to_le_bytes());
+        let disk = self.disk.as_mut().unwrap();
+        if disk.transfer(lba + 1, &mut scratch, true) && disk.transfer(lba, &mut h, true) {
+            self.body.copy_from_slice(&scratch);
+            self.generation = seq;
+            log("COMMIT\n");
+            true
+        } else {
+            self.failed = true;
+            log("SAVE_ERROR\n");
+            false
+        }
+    }
+}

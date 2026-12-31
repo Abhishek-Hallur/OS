@@ -1,4 +1,4 @@
-"""Single CPU, no network or writable guest media. Bounded QEMU test."""
+"""Single CPU. Optional marked workspace-only virtual disk. No host devices."""
 import subprocess as sp,os,time,sys
 from pathlib import Path
 os.chdir(Path(__file__).resolve().parent)
@@ -7,6 +7,24 @@ log=Path('out/boot.log')
 log.write_bytes(b'')
 Path('out/firmware.fd').write_bytes((q/'share/edk2-i386-vars.fd').read_bytes()+(q/'share/edk2-x86_64-code.fd').read_bytes())
 args=[q/'qemu-system-x86_64.exe','-accel','tcg,thread=single','-m','192','-smp','1','-nic','none','-no-reboot','-boot','d','-vga','std','-bios','out/firmware.fd','-cdrom','out/Luma.iso','-debugcon','file:out/boot.log','-monitor','stdio','-serial','none','-display','none']
+if ('run' in sys.argv or 'volume' in sys.argv) and 'volatile' not in sys.argv:
+    # Never accept an arbitrary disk path. Automated tests have their own sandbox.
+    disk=Path('out/session.lfs' if 'run' in sys.argv else 'out/test-volume.lfs')
+    token=os.getenv('LUMA_TEST_ID')
+    if token and 'volume' in sys.argv and 'run' not in sys.argv:
+        if len(token)!=32 or not all(c in '0123456789abcdef' for c in token):raise ValueError('test id')
+        disk=Path('out')/('test-'+token+'.lfs')
+    marker=b'LUMA-VM-VOLUME-01\0'
+    if disk.resolve()!=Path.cwd()/disk or disk.is_symlink():raise ValueError('unexpected disk path')
+    if not disk.exists():
+        with disk.open('xb') as f:
+            f.write(marker)
+            f.truncate(1048576)
+    if not disk.is_file() or disk.stat().st_nlink!=1 or disk.stat().st_size!=1048576:raise ValueError('invalid volume')
+    with disk.open('rb') as f:
+        if f.read(len(marker))!=marker:raise ValueError('unmarked volume')
+    args.extend(['-drive',f'file={disk.as_posix()},format=raw,if=none,id=local,cache=writeback',
+                 '-device','virtio-blk-pci,drive=local,disable-modern=on,addr=06.0,serial=LUMA_LOCAL_V1'])
 if 'fault' in sys.argv:args[args.index('out/Luma.iso')]='out/Fault.iso'
 if 'isolation' in sys.argv:args[args.index('out/Luma.iso')]='out/Isolation.iso'
 if 'q35' in sys.argv:args.extend(['-machine','q35'])
@@ -48,6 +66,16 @@ try:
         sys.exit()
     send('screendump out/desktop.ppm')
     time.sleep(.4)
+    for phase in ('record','remount','recover'):
+        if phase in sys.argv and 'volume' in sys.argv:
+            seq='n t e s t ret ret h i ' if phase=='record' else ''
+            for c in (seq+'f3 c a t spc t e s t ret').split():
+                send('sendkey '+c+' 35')
+                time.sleep(.15)
+            wait('SHELL')
+            time.sleep(.4)
+            send('screendump out/'+phase+'.ppm')
+            time.sleep(.25)
     if 'test' in sys.argv:
         import checks
         checks.regression(send,wait)

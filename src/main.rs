@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+mod block;
 mod desk;
 mod fat;
 mod fs;
@@ -9,6 +10,7 @@ mod input;
 mod net;
 mod process;
 mod segments;
+mod storage;
 mod task;
 mod vm;
 use core::arch::asm;
@@ -46,7 +48,8 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
     net::test();
     net::REQUEST.store(1, core::sync::atomic::Ordering::Release);
     let canvas = &mut *(screen.pool.alloc(768).unwrap() as *mut gfx::Canvas);
-    let mut ui = desk::Desk::new(screen.ram);
+    let store = storage::Storage::new(&mut screen.pool);
+    let mut ui = desk::Desk::new(screen.ram, store);
     let mut dirty = true;
     let mut second = 0;
     let mut first = true;
@@ -75,6 +78,9 @@ unsafe extern "efiapi" fn efi_main(handle: usize, system: *const usize) -> usize
                 ui.move_to(io.x - a, io.y - b);
                 dirty = true
             }
+        }
+        if dirty {
+            ui.save()
         }
         dirty |= ui.hover(io.x, io.y);
         dirty |= ui.step();

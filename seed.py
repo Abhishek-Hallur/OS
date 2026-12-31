@@ -9,7 +9,7 @@ def generate():
     table[:3]=b'\xf8\xff\xff'
     # Non-contiguous allocation exercises FAT traversal even on small images.
     cluster=2
-    for i,path in enumerate(sorted(Path('seed').glob('*'))):
+    for i,path in enumerate(sorted(Path('seed').glob('[01]-*'))):
         name=path.stem.split('-',1)[1]
         assert len(name)<=8
         data=path.read_text().encode('ascii')

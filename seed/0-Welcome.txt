@@ -6,4 +6,5 @@ F11 switches desks. F12 finds apps and files.
 Drag a title bar or use Ctrl+L / Ctrl+R to snap.
 Tab raises the next window. Esc closes it.
 
-This session lives in RAM. Reboot clears edits.
+Check Files for Local disk or RAM only.
+P toggles a read-only attribute.
