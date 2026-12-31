@@ -1,20 +1,28 @@
 import subprocess as sp
 import time
 import os
+import sys
 from pathlib import Path
 from PIL import Image
 
 q = Path(os.getenv('LUMA_QEMU', 'C:/Program Files/qemu'))
 tests = [
-    (1280, 720, '192', ['-device', 'VGA,xres=1280,yres=720']),
-    (1280, 800, '192', ['-device', 'VGA,xres=1280,yres=800']),
-    (1366, 768, '192', ['-device', 'VGA,xres=1366,yres=768']),
-    (1920, 1080, '192', ['-vga', 'std']),
-    (2560, 1440, '256', ['-device', 'VGA,xres=2560,yres=1440,vgamem_mb=32']),
-    (3840, 2160, '384', ['-device', 'VGA,xres=3840,yres=2160,vgamem_mb=64']),
+    ('1024x768', '192', ['-vga', 'std']),
+    ('1280x720', '192', ['-vga', 'std']),
+    ('1280x800', '192', ['-vga', 'std']),
+    ('1366x768', '192', ['-vga', 'std']),
+    ('1920x1080', '192', ['-vga', 'std']),
+    ('2560x1440', '256', ['-device', 'VGA,vgamem_mb=32']),
+    ('3840x2160', '384', ['-device', 'VGA,vgamem_mb=64']),
 ]
 
-for w, h, ram, extra in tests:
+for mode, ram, extra in tests:
+    env = os.environ.copy()
+    env['LUMA_MODE'] = mode
+    r = sp.run([sys.executable, '-B', 'build.py'], env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f'REQ {mode} -> BUILD_FAIL')
+        continue
     log = Path('out/res-check.log')
     log.write_bytes(b'')
     args = [
@@ -37,7 +45,7 @@ for w, h, ram, extra in tests:
                  creationflags=sp.BELOW_NORMAL_PRIORITY_CLASS)
     t0 = time.perf_counter()
     ok = False
-    while time.perf_counter() - t0 < 12:
+    while time.perf_counter() - t0 < 14:
         if p.poll() is not None:
             break
         txt = log.read_text(errors='ignore') if log.exists() else ''
@@ -47,7 +55,7 @@ for w, h, ram, extra in tests:
         time.sleep(0.05)
     if ok:
         time.sleep(0.3)
-        ppm = f'out/res-{w}x{h}.ppm'
+        ppm = f'out/res-{mode}.ppm'
         p.stdin.write(f'screendump {ppm}\n'.encode())
         p.stdin.flush()
         time.sleep(0.4)
@@ -55,15 +63,22 @@ for w, h, ram, extra in tests:
         p.stdin.flush()
         p.wait(5)
         txt = log.read_text(errors='ignore')
-        gop = [line for line in txt.splitlines() if line.startswith('GOP ')]
-        gop_str = gop[0] if gop else '?'
+        gop = next((l for l in txt.splitlines() if l.startswith('GOP ')), '?')
+        modes_line = next((l for l in txt.splitlines() if l.startswith('MODES:')), '')
         if Path(ppm).exists():
             im = Image.open(ppm)
-            im.save(f'reports/res-{w}x{h}.png')
-            print(f'REQ {w}x{h} -> {gop_str} IMG {im.size}')
+            im.save(f'reports/res-{mode}.png')
+            matched = f'{im.size[0]}x{im.size[1]}' == mode
+            print(f'REQ {mode} -> {gop} IMG {im.size} MATCH={matched}')
         else:
-            print(f'REQ {w}x{h} -> {gop_str} NO_PPM')
+            print(f'REQ {mode} -> {gop} NO_PPM')
+        if mode == '1920x1080' and modes_line:
+            print(modes_line)
     else:
         err = p.stderr.read().decode(errors='ignore').strip() if p.poll() is not None else 'timeout'
         p.kill()
-        print(f'REQ {w}x{h} -> FAIL: {err[:160]}')
+        print(f'REQ {mode} -> FAIL: {err[:160]}')
+
+# Restore default auto-selected Luma-0.3.iso
+sp.run([sys.executable, '-B', 'build.py'], check=True)
+print('RESTORED DEFAULT BUILD')

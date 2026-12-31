@@ -168,6 +168,24 @@ impl Desk {
         self.modes[..n].copy_from_slice(&modes[..n]);
         self.mode_count = n;
     }
+    pub fn apply_scale(&mut self) {
+        let sc = self.effective_scale() as i32;
+        let max_w = (self.w - 24).max(480);
+        let max_h = (self.h - BAR_H - DOCK_H - DOCK_MARGIN - 24).max(320);
+        let base_w = (self.w * 60 / 100).clamp(624, 920);
+        let base_h = (self.h - 178).clamp(420, 560);
+        let nw = (base_w * sc / 100).clamp(520, max_w);
+        let nh = (base_h * sc / 100).clamp(360, max_h);
+        for w in &mut self.windows {
+            if !w.maximized {
+                w.w = nw;
+                w.h = nh;
+                w.x = ((self.w - w.w) / 2).max(12);
+                w.y = (BAR_H + ((self.h - BAR_H - (DOCK_H + DOCK_MARGIN) - w.h) / 2).max(12))
+                    .min(self.h - DOCK_H - DOCK_MARGIN - 60);
+            }
+        }
+    }
     pub fn effective_scale(&self) -> usize {
         match self.vol.ui_scale {
             1 => 100,
@@ -728,6 +746,7 @@ impl Desk {
                         } else if (468..504).contains(&sb) && a >= 20 && a < w.w - 20 {
                             let col = ((a - 20) * 5 / (w.w - 40).max(1)).clamp(0, 4) as u8;
                             self.vol.ui_scale = col;
+                            self.apply_scale();
                             log("SCALE\n");
                         } else if (518..556).contains(&sb) && a >= 20 && a < w.w - 20 {
                             let n = self.mode_count.min(4) + 1;

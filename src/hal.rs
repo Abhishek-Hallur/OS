@@ -107,6 +107,10 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         }
         (4, usize::MAX - area)
     };
+    let forced: Option<(usize, usize)> = option_env!("LUMA_MODE").and_then(|s| {
+        let (a, b) = s.split_once('x')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    });
     let mut best: Option<((u8, usize), u32)> = None;
     let mut modes = [(0u16, 0u16); MAX_MODES];
     let mut mode_count = 0usize;
@@ -130,7 +134,14 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
                     modes[mode_count] = pair;
                     mode_count += 1;
                 }
-                let score = rank(mw, mh);
+                let score = if forced == Some((mw, mh)) {
+                    (0, 0)
+                } else if forced.is_some() {
+                    let (r, v) = rank(mw, mh);
+                    (r + 1, v)
+                } else {
+                    rank(mw, mh)
+                };
                 if best.map_or(true, |(bscore, _)| score < bscore) {
                     best = Some((score, i));
                 }
@@ -164,6 +175,14 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
     log_usize(info(3));
     log(" modes=");
     log_usize(mode_count);
+    log("\n");
+    log("MODES:");
+    for &(mw, mh) in &modes[..mode_count] {
+        log(" ");
+        log_usize(mw as usize);
+        log("x");
+        log_usize(mh as usize);
+    }
     log("\n");
     let mut s = Screen {
         fb: core::slice::from_raw_parts_mut(mode().base as *mut u32, mode().len / 4),

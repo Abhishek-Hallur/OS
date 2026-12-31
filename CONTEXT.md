@@ -48,12 +48,19 @@ Reviewed these free references at checkpoint `766a43a`. Start with [Writing an O
 
 ## Last verified checkpoint
 
-### Verified Display & UI Scale checkpoint (local, unpushed)
-- `src/hal.rs`: Enumerates up to 16 unique valid UEFI GOP modes (`fmt < 2`, `stride >= width`, `<= 3840x2160`), logs `GOP <w>x<h> stride=<s> fmt=<f> modes=<n>`, and logs `GOP_SET_FALLBACK` if `gop.set()` fails.
+### Verified Display & Multi-Resolution Matrix (local, unpushed)
+- `src/hal.rs`: Enumerates up to 16 unique valid UEFI GOP modes (`fmt < 2`, `stride >= width`, `<= 3840x2160`), supports `LUMA_MODE=<w>x<h>` selection for multi-resolution testing with safe fallback (`GOP_SET_FALLBACK`), and logs `GOP <w>x<h> stride=<s> fmt=<f> modes=<n>` plus `MODES:`.
 - `src/fs.rs`, `src/storage.rs`: Added backward-compatible persistent fields `ui_scale` (`0=Auto`, `1=100%`, `2=125%`, `3=150%`, `4=200%`), `pref_w`, and `pref_h` in reserved snapshot bytes `16656..16661`.
-- `src/desk.rs`, `src/desk/panels.rs`, `src/main.rs`: Added scrollable **Display** section in Settings with UI scale selector (`Auto`/`100%`/`125%`/`150%`/`200%`), detected GOP mode buttons (noting saved preference applies on restart via UEFI GOP), scrollbar indicator, and `Up`/`Down` scrolling.
-- Verified at native `GOP 1920x1080 stride=1920 fmt=1 modes=16`: `build.py` (`EFI 1263104 ISO 8437760`), `verify.py` (`6d9b1e55931e7edd8dbbc459d8c26ac46b00db075df18b3ec15a81e90df5e307`), `vm.py small test` (exit 0), `vm.py panels` (exit 0), and visually inspected `reports/settings.png`.
-- **Untested active resolutions in QEMU:** `res_test.py` probed 1280x720, 1280x800, 1366x768, 1920x1080, 2560x1440, and 3840x2160, and EDK2 returned the same 16-mode table for every run where `hal.rs` auto-selected `1920x1080`. Active rendering of 1024x768, 1280x720, 1280x800, 1366x768, 2560x1440, 3840x2160, and ultrawide remains **untested** and is NOT claimed as working.
+- `src/desk.rs`, `src/desk/panels.rs`, `src/main.rs`: Added scrollable **Display** section in Settings with UI scale selector (`Auto`/`100%`/`125%`/`150%`/`200%`), live window resize via `apply_scale()`, detected GOP mode buttons, scrollbar indicator, and `Up`/`Down` scrolling.
+- Verified active UEFI GOP rendering in QEMU (`res_test.py`) with screenshots in `reports/`:
+  - `1024x768`: `GOP 1024x768 stride=1024` -> `IMG (1024, 768)` MATCH=True (visually inspected `reports/res-1024x768.png`)
+  - `1280x720`: `GOP 1280x720 stride=1280` -> `IMG (1280, 720)` MATCH=True (visually inspected `reports/res-1280x720.png`)
+  - `1280x800` (16:10): `GOP 1280x800 stride=1280` -> `IMG (1280, 800)` MATCH=True
+  - `1366x768`: `GOP 1366x768 stride=1366` -> `IMG (1360, 768)` (QEMU VGA rounds screendump width to multiple of 8)
+  - `1920x1080`: `GOP 1920x1080 stride=1920` -> `IMG (1920, 1080)` MATCH=True
+  - `2560x1440` (2K): `GOP 2560x1440 stride=2560` -> `IMG (2560, 1440)` MATCH=True (visually inspected `reports/res-2560x1440.png`)
+  - `3840x2160` (4K): `GOP 3840x2160 stride=3840` -> `IMG (3840, 2160)` MATCH=True (visually inspected `reports/res-3840x2160.png`)
+  - Ultrawide: not exposed in EDK2's 16-mode list (`1280x800 640x480 800x480 800x600 832x624 960x640 1024x600 1024x768 1152x864 1152x870 1280x720 1280x760 1280x768 1280x960 1280x1024 1360x768`) — untested.
 
 ### Verified Milestone 1 — preemptive kernel threads with SMP execution (`4e01b69`, local, unpushed)
 - `src/sched.rs`, `src/task.rs`, `src/smp.rs`, `src/main.rs`, `vm.py`: Added bounded 8-thread preemptive round-robin kernel scheduler (16 KiB stacks, quantum=2 ticks, affinity, exit codes, bounded `join` timeout, self-join deadlock rejection, invalid affinity/tid/free-slot/OOM checks, CPU 1 execution via `run_one_ap()`). Fixed a real round-robin starvation bug where thread 0 was skipped when workers yielded.
