@@ -71,6 +71,7 @@ try:
         wait('THREAD_OK')
         wait('THREAD_REUSE_OK')
         wait('POOL_OK')
+        wait('VMM_OK')
         wait('FILE_COMMANDS_OK')
         wait('FAULTS_CONTAINED')
         wait('WRITER_CRASH_SAFE')

@@ -5,6 +5,99 @@ use crate::{fs::*, gfx::*, hal::*};
 use core::fmt::Write;
 pub(super) const BAR_H: i32 = 38;
 pub(super) const TITLE_H: i32 = 48;
+
+const HIST_CAP: usize = 4;
+static mut UNDO_BUF: [(usize, [u8; 2048], usize); HIST_CAP] = [(0, [0; 2048], 0); HIST_CAP];
+static mut UNDO_LEN: usize = 0;
+static mut REDO_BUF: [(usize, [u8; 2048], usize); HIST_CAP] = [(0, [0; 2048], 0); HIST_CAP];
+static mut REDO_LEN: usize = 0;
+
+fn push_slot(
+    buf: *mut [(usize, [u8; 2048], usize); HIST_CAP],
+    len: *mut usize,
+    cursor: usize,
+    data: &Text<2048>,
+) {
+    unsafe {
+        let b = &mut *buf;
+        let l = &mut *len;
+        if *l == HIST_CAP {
+            b.rotate_left(1);
+            *l = HIST_CAP - 1;
+        }
+        let n = data.len.min(2048);
+        let slot = &mut b[*l];
+        slot.0 = cursor;
+        slot.1[..n].copy_from_slice(&data.str().as_bytes()[..n]);
+        slot.2 = n;
+        *l += 1;
+    }
+}
+
+fn pop_slot(
+    buf: *mut [(usize, [u8; 2048], usize); HIST_CAP],
+    len: *mut usize,
+) -> Option<(usize, Text<2048>)> {
+    unsafe {
+        let b = &*buf;
+        let l = &mut *len;
+        if *l == 0 {
+            return None;
+        }
+        *l -= 1;
+        let (cursor, bytes, n) = &b[*l];
+        let mut out = Text::empty();
+        if let Ok(s) = core::str::from_utf8(&bytes[..(*n).min(2048)]) {
+            out.set(s);
+        }
+        Some((*cursor, out))
+    }
+}
+
+fn push_undo(cursor: usize, data: &Text<2048>) {
+    push_slot(
+        core::ptr::addr_of_mut!(UNDO_BUF),
+        core::ptr::addr_of_mut!(UNDO_LEN),
+        cursor,
+        data,
+    );
+}
+
+fn pop_undo() -> Option<(usize, Text<2048>)> {
+    pop_slot(
+        core::ptr::addr_of_mut!(UNDO_BUF),
+        core::ptr::addr_of_mut!(UNDO_LEN),
+    )
+}
+
+fn push_redo(cursor: usize, data: &Text<2048>) {
+    push_slot(
+        core::ptr::addr_of_mut!(REDO_BUF),
+        core::ptr::addr_of_mut!(REDO_LEN),
+        cursor,
+        data,
+    );
+}
+
+fn pop_redo() -> Option<(usize, Text<2048>)> {
+    pop_slot(
+        core::ptr::addr_of_mut!(REDO_BUF),
+        core::ptr::addr_of_mut!(REDO_LEN),
+    )
+}
+
+fn clear_redo() {
+    unsafe {
+        *core::ptr::addr_of_mut!(REDO_LEN) = 0;
+    }
+}
+
+fn clear_history() {
+    unsafe {
+        *core::ptr::addr_of_mut!(UNDO_LEN) = 0;
+        *core::ptr::addr_of_mut!(REDO_LEN) = 0;
+    }
+}
 const DOCK_STEP: i32 = 56;
 const DOCK_PAD: i32 = 14;
 const DOCK_H: i32 = 72;
@@ -55,6 +148,7 @@ pub struct Desk {
     sel: usize,
     doc: usize,
     cursor: usize,
+    dirty_doc: bool,
     trash: bool,
     mode: u8,
     name: Text<24>,
@@ -115,6 +209,7 @@ impl Desk {
             sel: 0,
             doc: 0,
             cursor: 0,
+            dirty_doc: false,
             trash: false,
             mode: 0,
             name: Text::empty(),
@@ -268,7 +363,9 @@ impl Desk {
         self.vol.large
     }
     pub fn save(&mut self) {
-        if !self.store.sync(&self.vol) {
+        if self.store.sync(&self.vol) {
+            self.dirty_doc = false;
+        } else {
             self.notice
                 .set("Save failed. Changes remain in memory only.");
             self.raise(7)
@@ -419,6 +516,10 @@ impl Desk {
         }
         self.playing = false;
         self.frame = 0;
+        if self.doc != i {
+            clear_history();
+            self.dirty_doc = false;
+        }
         self.doc = i;
         self.cursor = self.vol.files[i].data.len;
         self.raise(1)
@@ -690,7 +791,7 @@ impl Desk {
                 0 => self.files(c),
                 1 => {
                     let f = &mut self.vol.files[self.doc];
-                    if f.locked && !matches!(c, 140 | 141) {
+                    if f.locked && !matches!(c, 140 | 141 | 19) {
                         self.notice.set("Read only. Press P in Files to unlock.");
                         self.raise(7);
                         return;
@@ -699,6 +800,38 @@ impl Desk {
                     match c {
                         140 => *p = p.saturating_sub(1),
                         141 => *p = (*p + 1).min(f.data.len),
+                        26 => {
+                            if let Some((uc, udata)) = pop_undo() {
+                                push_redo(*p, &f.data);
+                                *p = uc.min(udata.len);
+                                f.data = udata;
+                                self.dirty_doc = true;
+                                log("UNDO\n");
+                            }
+                        }
+                        25 => {
+                            if let Some((rc, rdata)) = pop_redo() {
+                                push_undo(*p, &f.data);
+                                *p = rc.min(rdata.len);
+                                f.data = rdata;
+                                self.dirty_doc = true;
+                                log("REDO\n");
+                            }
+                        }
+                        19 => {
+                            log("SAVE_KEY\n");
+                            self.save();
+                            if !self.dirty_doc {
+                                self.notice.set(
+                                    fmt(format_args!(
+                                        "Saved {} ({} B)",
+                                        self.vol.files[self.doc].name.str(),
+                                        self.vol.files[self.doc].data.len
+                                    ))
+                                    .str(),
+                                );
+                            }
+                        }
                         8 | 144 | 13 | 32..=126 => {
                             let (op, ch) = match c {
                                 8 if *p > 0 => (1, 0),
@@ -707,10 +840,15 @@ impl Desk {
                                 32..=126 => (0, c),
                                 _ => return,
                             };
+                            let prev_cursor = *p;
+                            let prev_data = f.data;
                             match crate::process::run_writer(f.data.str(), *p, op, ch) {
                                 Ok((nc, updated)) => {
+                                    push_undo(prev_cursor, &prev_data);
+                                    clear_redo();
                                     *p = nc;
                                     f.data = updated;
+                                    self.dirty_doc = true;
                                     if op == 0 {
                                         log("EDIT\n");
                                     }
@@ -1152,18 +1290,36 @@ impl Desk {
                             0x6ee7c0,
                         );
                     } else {
+                        let state = if self.dirty_doc { "Unsaved" } else { "Saved" };
+                        let full = fmt(format_args!(
+                            "{}  /  {}  /  {}/2048 B  /  cur {}  /  Ctrl+Z/Y/S",
+                            state,
+                            self.store.status(),
+                            s.len(),
+                            pos
+                        ));
+                        let max_w = (w - 48).max(80);
+                        let foot_s = if Canvas::text_width_scaled(full.str(), 0, g.scale_pct) <= max_w {
+                            full
+                        } else {
+                            let mid = fmt(format_args!(
+                                "{}  /  {}/2048 B  /  cur {}  /  ^Z/^Y/^S",
+                                state,
+                                s.len(),
+                                pos
+                            ));
+                            if Canvas::text_width_scaled(mid.str(), 0, g.scale_pct) <= max_w {
+                                mid
+                            } else {
+                                fmt(format_args!("{}  /  {}/2048 B", state, s.len()))
+                            }
+                        };
                         g.text(
                             a,
                             foot_y + 2,
-                            fmt(format_args!(
-                                "{}   /   {} of 2048 bytes   /   cursor {}",
-                                self.store.status(),
-                                s.len(),
-                                pos
-                            ))
-                            .str(),
+                            foot_s.str(),
                             0,
-                            sub,
+                            if self.dirty_doc { accent } else { sub },
                         );
                     }
                 }

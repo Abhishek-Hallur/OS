@@ -585,28 +585,6 @@ impl Canvas {
         }
     }
 
-    fn mask(&mut self, x: i32, y: i32, c: u32, data: &[u8]) {
-        let cw = self.w as i32;
-        let ch = self.h as i32;
-        for (j, row) in data.chunks_exact(32).enumerate() {
-            let v = y + j as i32;
-            if v < 0 || v >= ch {
-                continue;
-            }
-            let row_off = (v as usize) * self.w;
-            for (i, &t) in row.iter().enumerate() {
-                if t == 0 {
-                    continue;
-                }
-                let u = x + i as i32;
-                if u >= 0 && u < cw {
-                    let p = &mut self.pixels[row_off + u as usize];
-                    *p = mix(*p, c, t as u32 + 1);
-                }
-            }
-        }
-    }
-
     fn mask_sized(&mut self, x: i32, y: i32, mw: usize, c: u32, data: &[u8]) {
         let cw = self.w as i32;
         let ch = self.h as i32;
@@ -624,12 +602,6 @@ impl Canvas {
                 }
             }
         }
-    }
-
-    pub fn icon(&mut self, x: i32, y: i32, i: usize) {
-        let sc = self.scale_pct.max(100);
-        let sz = (46 * sc as i32 + 50) / 100;
-        self.icon_scaled(x, y, i, sz);
     }
 
     pub fn icon_scaled(&mut self, x: i32, y: i32, i: usize, size: i32) {
@@ -654,16 +626,6 @@ impl Canvas {
             x += atlas[k] as i32;
         }
         x
-    }
-
-    pub fn text_width(s: &str, z: usize) -> i32 {
-        let z = z.min(2);
-        let mut w = 0i32;
-        for b in s.bytes() {
-            let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * 1153;
-            w += FONT[k] as i32;
-        }
-        w
     }
 
     pub fn text_width_scaled(s: &str, z: usize, scale_pct: usize) -> i32 {
@@ -900,8 +862,4 @@ pub fn pointer(s: &mut Screen, x: i32, y: i32, large: bool) {
             }
         }
     }
-}
-
-pub fn advance(b: u8) -> i32 {
-    FONT[(b.clamp(32, 126) - 32) as usize * 1153] as i32
 }

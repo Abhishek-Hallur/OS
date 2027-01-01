@@ -12,7 +12,16 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Team integration after 2cc4069
 
-### Latest verified local checkpoint (unpushed, on `main` over `34cd1e0`)
+### Latest verified local checkpoint (unpushed, on `main` over `e81c71d`)
+- Built in parallel by two subagents with zero overlapping files; **0 compiler warnings**, **0 errors**.
+- **`src/vmm.rs` (Milestone 2 foundation):** Bounded zero-heap 4 MiB / 1024-frame physical allocator with `AtomicBool` spinlock (`LockGuard`), zero-on-alloc and zero-on-free wiping, contiguous allocation (`alloc_contiguous`), alignment/range/double-free rejection, and `stats()`. Verified in QEMU `isolation`: `VMM_INIT`, **`VMM_OK`** (zero leaks after full exhaustion and reclamation).
+- **`src/gfx.rs`:** Removed all 4 unused dead-code items (`Canvas::mask`, `Canvas::icon`, `Canvas::text_width`, `advance`), eliminating the remaining rustc warnings.
+- **`src/desk.rs` (Writer reliability):** Bounded zero-heap 4-level Undo/Redo stacks (`Ctrl+Z` = `UNDO`, `Ctrl+Y` = `REDO`), explicit Save (`Ctrl+S` = `SAVE_KEY`), and clear `Saved`/`Unsaved` indicator in Writer's width-clamped footer (preserving ring-3 `process::run_writer` calls and `EDIT` markers). Note: interactive `Ctrl+Z`/`Ctrl+Y`/`Ctrl+S` key paths have not yet been driven end-to-end in a dedicated QEMU keystroke test.
+- **Branch & VirtualBox status:** `review` has 0 unmerged commits relative to `main` (no subtrees). VirtualBox (`VBoxManage`) is **not installed** on this machine; per project safety rules (no admin / system-wide installs), testing remains on QEMU.
+- Routine checks passed (exit `0`): `build.py` (`EFI 5073408 ISO 8437760`), `verify.py` (`6f31f7ad8889726eae4c9cccb4df4aec4436c705436db9f275d46f3a6e4e3958`), `build.py isolation` + `vm.py isolation` (including `VMM_OK`, `FILE_COMMANDS_OK`, `THREAD_REUSE_OK`, `WRITER_CRASH_SAFE`), and `vm.py panels`.
+- Not run in this short routine pass: `small test`, `smp test`, `q35`, `storage_test.py`, `lifecycle_test.py`, `bench.py`, and full `validate.py`.
+
+### Earlier verified local checkpoint (`e81c71d`, unpushed, on `main` over `34cd1e0`)
 - Preserved and verified the 8 pending local edits (`panel_test.py`, `src/desk.rs`, `src/desk/panels.rs`, `src/fs.rs`, `src/hal.rs`, `src/main.rs`, `src/sched.rs`, `vm.py`):
   - `src/fs.rs` & `src/desk.rs`: Terminal file commands (`cp`, `mv`, `trash`, `restore`, `stat`, `find`), wider 64-byte command buffer, and `command_tests()` (`FILE_COMMANDS_OK`).
   - `src/sched.rs`: thread reuse & pool checks (`THREAD_REUSE_OK`, `POOL_OK`, `POOL_REGIONS 9`).

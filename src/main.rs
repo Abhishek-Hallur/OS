@@ -19,6 +19,7 @@ mod smp;
 mod storage;
 mod task;
 mod vm;
+mod vmm;
 use core::arch::asm;
 use hal::*;
 #[panic_handler]
@@ -54,6 +55,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     let mut io = input::Input::new(w as i32, h as i32);
     task::setup(guard + 4096, 65536);
     sched::init(&mut screen.pool);
+    vmm::init(&mut screen.pool);
     process::init(&mut screen.pool);
     #[cfg(user_probe)]
     {
@@ -62,6 +64,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         fs::command_tests();
         ipc::tests();
         sched::tests();
+        vmm::tests();
         process::probe();
         assert!(process::run(0, "(12+4)*3").str() == "48");
         assert!(process::run(0, "8/0").str().starts_with("Invalid"));
