@@ -29,6 +29,8 @@ Status applies only to the scope written in each row. “Tested and working” d
 |---|---|---|
 | Document creation, editing, readback and reboot | Tested and working | storage_test.py, glyph checks and two generations |
 | Corrupt newest snapshot fallback | Tested and working | Independent CRC calculation and remount after test image mutation |
+| Refuse writes to unknown snapshot versions and signatures | Tested and working | [Hosted run b2143e8](https://github.com/Abhishek-Hallur/OS/actions/runs/53092955200) used disposable virtual volumes, attempted edits, checked byte-for-byte preservation and verified a rejected display change raised Alerts. |
+| Interrupted writes and legacy reads | Partially implemented | The same run passed torn-header, changed-body, dual-corruption and legacy checksum fixtures. These are offline mutations. In-flight device failures and format migration remain open. |
 | Compression, read-only toggle and persisted appearance | Tested and working | VM unit checks and lifecycle_test.py |
 | Copy, move, trash, restore, permanent deletion | Implemented but untested | Individual UI paths require dedicated end-to-end tests |
 | File previews and search | Partially implemented | Text and PBM previews, linear name/content search. No persistent index. |
@@ -41,7 +43,7 @@ Status applies only to the scope written in each row. “Tested and working” d
 | Notification history, individual dismissal and search result scrolling | Implemented but untested | Needs boundary coverage |
 | Keyboard shortcuts, reduce motion and enlarged pointer | Partially implemented | Control toggles tested. No assistive API, screen reader or complete focus navigation. |
 | Additional layouts, localization, Unicode, trackpad gestures | Not implemented | US set-1 keymap and bounded ASCII documents |
-| Display modes, scaling, GPU acceleration, refresh rates and external monitors | Partially implemented | Dynamic UEFI GOP mode enumeration (16 modes logged). **`1366x768` is blocked on QEMU TCG std VGA** in auto-selection, saved preferences, and the Settings list (`res_1366_block_test.py` PASS). `matrix_test.py` verified **13 PASS, 3 UNSUPPORTED, 0 FAIL** across `1024x768` (`100%`/`125%`/`150%`), `1280x720` (`100%`/`125%`/`150%`), `1280x800` (`100%`/`125%`/`150%`), and `1920x1080` (`100%`/`125%`/`150%`/`200%`). Unsupported combinations: `1024x768 @ 200%` (`header_overlap`), `1280x720 @ 200%` (`dock_overflow`), `1280x800 @ 200%` (`dock_overflow`). Saved resolution persists at LBA 104 with `GOP_FALLBACK`. Pre-rasterized native fonts and icons eliminate bitmap stretching. `2560x1440` and `3840x2160` were booted earlier but not included in `matrix_test.py`. Ultrawide, live runtime mode switching, and GPU acceleration remain unimplemented/untested. |
+| Display modes, scaling, GPU acceleration, refresh rates and external monitors | Partially implemented | [94c8dd8 hosted checks](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388) passed 16 QEMU combinations. Each of 1024×768, 1280×720, 1280×800 and 1920×1080 ran at 100%, 125%, 150% and 200%. Each checked mode, presented scale, menu input and a persisted Settings change. 1366×768 remains excluded on TCG with the affected stride. No physical or GPU acceleration claim. |
 
 ## Connectivity and devices
 

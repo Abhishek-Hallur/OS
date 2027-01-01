@@ -12,7 +12,15 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Team integration after 2cc4069
 
-Commit b2143e8 started the first hosted run. Follow-up changes adapt dock spacing, window bounds and menu labels to small screens at 200% and require all 16 rows to pass. The local font-based layout calculation passed all 16. Verify remote results before changing the audit. Release archive hashes are specific to each build. Use the checksum inside the downloaded archive.
+Latest user constraint: routine checks only. No extreme workloads, thermal tests or endurance runs. Keep heavy jobs off the laptop. Both hosted runs completed successfully. The latest tested code is 94c8dd8. Documentation-only commits do not rebuild the ISO.
+
+[Verified ISO and reports for 94c8dd8](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388/artifacts/18383815877) · [Successful remote run](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388). GitHub sign-in required. Retention is 14 days. ISO SHA-256 `400b2b71a84e386a30a35dcd8eea48f7297033df844543794d7b56aecacff8d7`. See [results](reports/RESULTS.md). Original releases ZIP and local benchmark files predate this build. No release signing or physical validation. GitHub warned about Node 20 action metadata and ran the pinned actions on Node 24. Review action upgrades before the next workflow revision.
+
+Next engineering work remains user-mode isolation of desktop components and concurrent ring-3 dispatch. Review BUGS.md K01–K03 and keep VM-only safety. Earlier branch notes are historical.
+
+Remote validation links for [b2143e8](https://github.com/Abhishek-Hallur/OS/actions/runs/53092955200) and [94c8dd8](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388). The first run passed the core serial acceptance step including isolation, recovery and SMP. Keep verification per revision. The local documentation update corrects the historical benchmark ranges against reports/final.csv, identifies the matching commit 4612651 and documents the actual framebuffer allocation. No heavy tests were started on the laptop.
+
+The final run passed all 16 display combinations and 200% control tests. No layout rows were skipped.
 
 The latest work protects newer LUMA-FS signatures, reports failed display saves, adjusts scaled window placement and tests displayed scale rather than the requested setting. New recovery checks exercise denied writes. Python syntax and whitespace checks passed. See .github/workflows/guest.yml for serial remote Windows builds and headless VM checks. Check the matching Actions run before assuming any runtime test passed. Do not restart heavy laptop workloads. The historical results below do not certify the new revision.
 

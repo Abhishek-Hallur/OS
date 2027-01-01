@@ -26,7 +26,11 @@ The initial volume imports two user guides from a read-only FAT12 root. There ar
 
 ## Desktop
 
-A bounded PS/2 poll loop feeds the native compositor. It draws into a 3 MiB canvas and presents to a 1024 by 768 GOP surface. Pointer and timer updates can use small rectangles. Other changes can repaint the whole scene. The Player parses current document bytes into bounded monochrome PBM frames. Motion uses elapsed PIT ticks. Rendering is software only.
+A bounded PS/2 poll loop feeds the native compositor. UEFI selects a GOP mode before exiting boot services. The kernel allocates one 32-bit software canvas at the selected width and height, rounded up to whole pages. At 1920 by 1080 this requires 2,025 pages or about 7.91 MiB for the canvas alone. Pointer and timer updates can use small rectangles. Other changes can repaint the whole scene. The Player parses current document bytes into bounded monochrome PBM frames. Motion uses elapsed PIT ticks. Rendering is software only.
+
+The desktop chooses a font and icon atlas for the effective scale. Compact headers use shorter labels for overview and search in both drawing and click detection. Window placement accounts for the scaled bar and dock. The UI_SCALE trace records the first frame at each new scale after copying it to the GOP surface. It does not measure physical monitor refresh.
+
+The marked virtual volume's display preference occupies sector 104. Settings updates its selected mode only when the disk accepts and flushes that sector. An unknown LUMA-FS signature or version disables writes to the entire volume, including that separate preference sector. The guest can still show an older readable snapshot. Edits made in that state are volatile. This protection does not supply a format migration or backup mechanism.
 
 ## Compatibility investigation
 

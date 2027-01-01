@@ -10,6 +10,8 @@ Luma is an original freestanding kernel and native desktop. The release image bo
 
 ## Start
 
+[Verified ISO and reports for 94c8dd8](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388/artifacts/18383815877) · [Successful remote run](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388). GitHub sign-in required. Retention is 14 days.
+
 Use PowerShell in the project directory. For a tested development build, check [Luma VM checks](https://github.com/Abhishek-Hallur/OS/actions/workflows/guest.yml) for a successful run with an attached ISO. Download that run's artifact and extract it into `out`. The [archived 0.3 ISO](releases/Luma-0.3-iso.zip) is an older unsigned build. Each archive has its own digest. Compare `Get-FileHash out/Luma-0.3.iso` with `Get-Content out/validated.sha256` from the same archive. With Python and QEMU available, run
 
 ```powershell

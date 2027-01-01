@@ -10,12 +10,15 @@
 | F03 | High | Commands recompiled with different bytes can appear removed on an older mounted volume. | Version the catalog and implement authenticated package migration. |
 | B01 | Blocker | No supported browser backend, transport or secure profile services. | Pass every gate in BROWSER.md with a real sandboxed engine. |
 | N01 | Blocker | Only local ICMP exists. | Isolated VM peer with network policy and protocol correctness tests. |
-| U01 | Low | `1366x768` is blocked on QEMU TCG std VGA across auto-selection, saved prefs, and Settings list (`res_1366_block_test.py` PASS). `matrix_test.py`: **13 PASS, 3 UNSUPPORTED, 0 FAIL** (`1024x768 @ 200%` header overlap; `1280x720 @ 200%` and `1280x800 @ 200%` dock width). Remaining: ASCII-only text, `matrix_test.py` coverage for `2560x1440`/`3840x2160`, ultrawide testing, and live runtime mode switching. | Enforce scale caps or compact dock/header below 1920px if 200% is desired there; test ultrawide where exposed. |
+| U01 | Low | [All 16 matrix rows passed](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388), including three formerly skipped 200% combinations. 1366×768 remains blocked on the affected QEMU profile. Small screens outside the matrix, per-app clipping, non-ASCII text and live mode switching remain open. | Test each view at high scale before expanding the support claim. |
 | U02 | High | No supported shutdown sequence or suspend. | Flush and quiesce services, request VM poweroff and verify data after cold restart. |
 | T01 | High | No authorized matched Windows/Linux images, extended stress results or hardware coverage. | Same backend, profile, workloads and readiness criteria before comparative claims. |
 | T02 | High | Build identity is verified locally but no signed release infrastructure exists. | Owner-controlled signing, provenance, update verification and rollback behavior. |
 
 ## Resolved or reduced in 0.3
+
+- The [first remote run](https://github.com/Abhishek-Hallur/OS/actions/runs/53092955200) passed the scale round-trip, 200% window controls and display save/restart tests. The narrower desktop cases belong to the next revision.
+- Unknown LUMA-FS signatures and versions now block saves, including changes to the display preference sector. Failed display changes retain the old selection and raise an alert. This reduces F01. The filesystem still needs a migration protocol and ownership checks.
 
 - Separate the interactive log from headless test output so a running 0.2 session does not block validation.
 - Give the Luma wordmark a menu. The desk button has a separate hit target.

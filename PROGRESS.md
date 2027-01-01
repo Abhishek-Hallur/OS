@@ -4,6 +4,8 @@
 
 ## 0.3 checkpoint
 
+The team merged the display review at `2cc4069`. Storage guards and presented-scale checks followed at `b2143e8`. [94c8dd8](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388) passed all 16 display profiles and published the verified boot image. The workflow has one serial Windows job, a 30-minute timeout, no guest NIC and a 14-day artifact retention limit.
+
 Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes the older matrix below. Returning calls and the memory probe landed in c8352c2. Desktop panels and file previews landed in db1bbf1. Per-task contexts, generation-checked handles, rights attenuation, close-on-exit and bounded IPC channel pairs (ABI ops `10..=15`) landed in `766a43a`. Per-CPU `CPU_FRAMES` and interruptible PIT-bounded IPC waits landed in `00ef55d`. Per-CPU GDT/TSS/IST1/RSP0 (`AP1_TSS`), per-CPU `CPU_TASK` slots, spinlock-protected IPC channels and cross-CPU `PING`/`PONG` (`CROSS_IPC_OK`) are verified by the full [serial suite](reports/RESULTS.md) (ISO SHA-256 `7e122db850bd5fc0573f768491f39f371c177080dd0f3620fec490349b8b312c`).
 
 ## Earlier feature completion matrix
