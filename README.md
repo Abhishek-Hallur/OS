@@ -25,7 +25,7 @@ No binary document import, spreadsheet calculations, rich document layout or ext
 
 ## Start
 
-[Verified ISO and reports for 13e05ea](https://github.com/Abhishek-Hallur/OS/actions/runs/53140239459/artifacts/18401439429) · [Successful remote run](https://github.com/Abhishek-Hallur/OS/actions/runs/53140239459). GitHub sign-in required. Retention is 14 days.
+[Verified Night ISO and reports for 3e8fa2b](https://github.com/Abhishek-Hallur/OS/actions/runs/53183357421/artifacts/18419927105) · [Successful remote run](https://github.com/Abhishek-Hallur/OS/actions/runs/53183357421). GitHub sign-in required. Retention is 14 days.
 
 Use PowerShell in the project directory. For a tested development build, check [Luma VM checks](https://github.com/Abhishek-Hallur/OS/actions/workflows/guest.yml) for a successful run with an attached ISO. Download that run's artifact and extract it into `out`. The [archived 0.3 ISO](releases/Luma-0.3-iso.zip) is an older unsigned build. Each archive has its own digest. Compare `Get-FileHash out/Luma-0.3.iso` with `Get-Content out/validated.sha256` from the same archive. With Python and QEMU available, run
 

@@ -10,7 +10,19 @@ Completed the handoff policy update in the user-level Codex instructions and thi
 
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
-## Resumed after Antigravity
+## Verified Night desktop and kernel integration
+
+Completed the review and color update. Verified GitHub main fast-forwarded from e535859 to 3e8fa2b, identical to the tested review head. No pending source changes. The overall OS project remains unfinished.
+
+All resumed work through 3e8fa2b passed [hosted VM checks](https://github.com/Abhishek-Hallur/OS/actions/runs/53183357421). [Artifact](https://github.com/Abhishek-Hallur/OS/actions/runs/53183357421/artifacts/18419927105). Local out/Luma-0.3.iso and hosted ISO both SHA256 `515718e6c2164167a028cf1bd19b2123c623dc1531b91ef25dd7c299ebe2bcee`. Verified fresh dark default, theme switching, file previews and PBM routing, keyboard and button paste, all 11 GUI clients, SMP, ELF, storage and display gates. Screenshot in reports/night-desktop.png. The public handoff and README change only documentation after this revision.
+
+Keep the saved VirtualBox VM on its original image. The new build was tested in QEMU only. The desktop uses synchronous per-event GUI programs, eight 2048-byte documents, and the original dock, top bar and window controls. No Windows app compatibility, Chromium or production release. Before further development check git status and the newest main run. See BUGS.md and AUDIT.md for open items. Do not infer a request to replace the shell from a question about its appearance.
+
+## Earlier notes from the Antigravity integration (superseded)
+
+Hosted validation passed at 0a7e1a2 (run 53181408731). Dark palette candidate 3e8fa2b is running in 53183357421. The user requested a color change and an explanation of remaining visual differences. No shell layout redesign yet.
+
+Latest checkpoint at 3e8fa2b on review, with 21% primary usage remaining at last check. [Run 53183357421](https://github.com/Abhishek-Hallur/OS/actions/runs/53183357421) superseded pending run 53183197345. Main still at e535859. The user asked why the new colors still feel unlike Windows. Inspect the actual screenshot, distinguish layout and interaction from palette, and keep existing controls functional.
 
 Click suite now finds the three focused window controls instead of assuming a white background. All 12 QEMU pointer checks passed locally on the Night image, including 200% maximize and restore. This is a test-only change after e030afa. Check the newest review run, since a newer push can supersede a pending workflow.
 
