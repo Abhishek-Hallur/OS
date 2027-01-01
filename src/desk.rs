@@ -396,6 +396,8 @@ impl Desk {
             if let Some(j) =
                 (1..=9).find_map(|n| self.vol.add(fmt(format_args!("Note{}.txt", n)).str(), ""))
             {
+                clear_history();
+                self.dirty_doc = false;
                 self.doc = j;
                 self.cursor = 0
             } else {
@@ -1047,6 +1049,10 @@ impl Desk {
     }
     fn ensure_valid_doc(&mut self) {
         if self.vol.files[self.doc].name.len == 0 || self.vol.files[self.doc].trash {
+            // Switching documents implicitly must not carry edits into the
+            // replacement file, even when the deleted slot is reused.
+            clear_history();
+            self.dirty_doc = false;
             self.playing = false;
             self.frame = 0;
             if let Some(j) = self

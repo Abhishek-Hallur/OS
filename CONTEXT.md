@@ -12,6 +12,8 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Integration review after 5288f24
 
+The remote [review build](https://github.com/Abhishek-Hallur/OS/actions/runs/53139214332) compiles 7ae101c from a clean checkout. An additional change resets Writer history on implicit document switches after trashing the current file. The end-to-end test attempts an undo on the replacement document. Check the final main run for this additional regression. The sections below record earlier milestones in chronological context.
+
 Preserved eight local commits including the latest ring-3 GUI and Writer updates. The 28 report changes found alongside this tree are earlier local observations. Their digest 6f31f7ad does not match the later local ISO 3c2c3644. Use commit-specific hosted results for acceptance. Review changes pin Cargo to the selected compiler, isolate downloads, restrict GUI snapshots and intent dispatch, reject unsupported ELF protection modes and avoid synthetic time and futex results. Writer verification checks two generations after undo and redo. Keep testing on the remote runner. Do not run heavy jobs on the laptop.
 
 ## Team integration after 2cc4069

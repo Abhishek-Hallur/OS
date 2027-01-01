@@ -1,5 +1,16 @@
 # Luma 0.3 validation history
 
+## Local development records preserved at 97f71fa
+
+The 28 logs, captures and measurements submitted alongside the new code came from multiple local sessions. The recorded image hash starts with `6f31f7ad`. The local ISO available at review started with `3c2c3644`. Neither the logs nor these medians certify the integration build. Use its own hosted run.
+
+| Allocation | Median launch to desktop | Median entry to desktop | Median F3 to presentation |
+|---|---:|---:|---:|
+| 96 MiB | 6,975 ms | 449 ms | 208 ms |
+| 192 MiB | 6,970 ms | 438 ms | 168 ms |
+
+The [six samples](final.csv) include three per profile. The [idle sample](idle.json) measured the QEMU process at 3.02% of one host logical CPU. No equivalent Linux or Windows baseline was measured.
+
 ## Hosted build 94c8dd8
 
 [Verified ISO and reports for 94c8dd8](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388/artifacts/18383815877) · [Successful remote run](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388). GitHub sign-in required. Retention is 14 days. The Windows runner compared the final rebuilt ISO with the accepted image before packaging.
@@ -10,7 +21,7 @@
 - Four display sizes ran at four scales each. Tests covered menu clicks, persisted Reduce motion changes, scale switching, 200% maximize and restore, preferences after reboot and invalid-mode fallback.
 - The artifact includes final.csv and idle.json. See the job summary for timing and CPU data. Earlier local figures below are separate. No matched OS comparison or extreme-load testing was performed.
 
-## Earlier local measurements
+## Earlier local measurements at 4612651
 
 For later commits, see [hosted VM checks](https://github.com/Abhishek-Hallur/OS/actions/workflows/guest.yml). The measurements below describe a previous development build. They do not certify current main or the original ZIP. The original archive contains its own checksum beginning with `e585fd34`. Compare downloaded images only with their matching digest.
 
@@ -37,7 +48,7 @@ The desktop suite drives the i8042 input path, creates text and verifies masks f
 
 ## Benchmarks
 
-[Raw observations](final.csv). Three samples per profile, alternating memory sizes, default PC, one guest CPU, standard VGA, read-only optical image, no writable disk. Each median is computed independently.
+[Raw observations](https://github.com/Abhishek-Hallur/OS/blob/4612651/reports/final.csv). Three samples per profile, alternating memory sizes, default PC, one guest CPU, standard VGA, read-only optical image, no writable disk. Each median is computed independently.
 
 | Guest RAM | Launch to entry | Launch to desktop | Kernel entry to desktop | F3 to presentation |
 |---|---:|---:|---:|---:|
@@ -48,7 +59,7 @@ The host polls an E9 trace at a requested 4 ms interval. Launch timing starts be
 
 Launch to desktop ranged from 4.351 to 4.520 s at 96 MiB and 4.408 to 4.576 s at 192 MiB. These are fresh VM processes. Host caches were not reset.
 
-[Idle sampling](idle.json) measured 4.374% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
+[Idle sampling](https://github.com/Abhishek-Hallur/OS/blob/4612651/reports/idle.json) measured 4.374% of one host logical processor over three consecutive five-second intervals using the QEMU process CPU time. Emulator overhead is included. This exceeds 1% on that metric. Guest-only CPU usage, sustained 60 FPS and idle resident RAM remain unverified.
 
 ## Unsupported and untested
 

@@ -4,7 +4,7 @@
 
 Luma is an original freestanding kernel and native desktop. The release image boots through UEFI, exits boot services and runs without an underlying operating system. Rust and x86 assembly implement the kernel, drivers and applications. Python runs on the build host only.
 
-**VM-only development build.** Luma has working protected processes, but the desktop and most applications still execute with kernel privileges. There is no account security, external connectivity or production readiness guarantee. Keep sensitive data out of this VM.
+**VM-only development build.** The 11 built-in client views run through one synchronous ring-3 executable. The kernel owns the compositor, window controls, storage, and desktop state. Only bundled applications are trusted. User authentication, external internet access, and production sandboxing remain open. Keep sensitive data out of the VM.
 
 ![Unmodified QEMU desktop capture](reports/desktop.png)
 
@@ -29,19 +29,19 @@ Ctrl+G opens the system menu, Ctrl+K opens quick controls and Ctrl+O shows both 
 | Key | Component | Supported operations |
 |---|---|---|
 | F1 | Files | Up/down selects. Enter opens. N creates. R changes a name or slash-separated path. D copies. C toggles disk compression. P toggles read-only. Delete moves to Trash. T switches views. In Trash, Enter restores and Delete removes. |
-| F2 | Writer | Immediate ASCII edits, left/right, Backspace and Delete. Eight document slots total, including help and trash. Maximum 24 name bytes and 2048 data bytes. |
-| F3 | Terminal | help, ls, cat, edit, touch, echo, clear, ps, uptime, mem. Try `calc (12+4)*3` and `wc Welcome.txt` for separately compiled userspace commands. |
+| F2 | Writer | Ctrl+Z undoes, Ctrl+Y redoes and Ctrl+S requests a save. Edits autosave on a writable volume. Eight slots include help and trash. Each holds up to 24 name bytes and 2048 ASCII data bytes. |
+| F3 | Terminal | help, ls, cat, edit, touch, cp, mv, trash, restore, stat, find, echo, clear, ps, uptime, mem. Try `calc (12+4)*3` and `wc Welcome.txt` to launch native commands. |
 | F4 | Settings | Click or use 1 through 3 for appearance. Use 4 and 5 for reduced motion and pointer size. |
 | F5 | Tasks | Focus, launch and close windows. This list does not represent scheduler threads. |
 | F6 | Software | 1 or 2 removes or installs calc and wc from local release packages. Space switches to built-in desktop component controls. |
 | F7 | Alerts | Review recent notices. Space clears the history. |
 | F8 | Monitor | View CPU count, memory at handoff, canvas size, timer ticks, compositions and open window count. |
 | F9 | Player | Open a P1 portable bitmap in Writer, then press F9. Join multiple same-size P1 images in one file for animation. Space toggles playback. Arrows step frames. No audio. |
-| F10 | Network | Space toggles loopback submissions. Enter submits an IPv4 ICMP echo. No physical or virtual external adapter is exposed. |
+| F10 | Network | Space toggles loopback submissions. Enter submits an IPv4 ICMP echo. The default launcher has no network adapter. The offline network test attaches a restricted virtual adapter. |
 
 ## Rebuild and verify
 
-Test host uses Python 3.14 with NumPy 2.4.6 and Pillow 13, Rust 1.100.0 Windows GNU with rust-lld and QEMU 11.1.0 with EDK II. LUMA_RUST can name a toolchain directory containing bin and lib. LUMA_QEMU can name the QEMU folder. A cold build downloads the matching UEFI Rust component using curl.exe and verifies its manifest checksum before local extraction under out. No global tool installation or Cargo dependencies.
+The Windows build uses Python 3.14, NumPy 2.4.6, Pillow 13, Rust 1.100.0 Windows GNU with Cargo and rust-lld, a GNU host linker, and QEMU 11.1.0 with EDK II. Set LUMA_RUST to the toolchain directory containing bin and lib and LUMA_QEMU to the QEMU folder when using non-default locations. The build verifies the Rust UEFI component against the compiler manifest, uses both Cargo lockfiles, and keeps its registry cache in out/cargo-home. Cold builds need network access to download dependencies.
 
 ```powershell
 python -B build.py

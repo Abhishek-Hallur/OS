@@ -282,6 +282,19 @@ def main() -> int:
         vm.wait_mark("SHELL\n")
         vm.screendump(ppm_phase2)
         verify_ink(ppm_phase2, 2, "abc", light_bg=False)
+
+        # Trashing the active document selects another file implicitly.
+        # Undo there must never restore bytes from the discarded document.
+        start = len(vm.read_log())
+        for key in "e d i t spc t e s t ret x f3 t r a s h spc t e s t ret f2".split():
+            vm.volume_key(key)
+        changes = vm.read_log()[start:]
+        assert changes.count("Writer\n") == 2 and changes.count("EDIT\n") == 1, changes
+        assert changes.count("COMMIT\n") >= 2, changes
+        start = len(vm.read_log())
+        vm.volume_key("ctrl-z")
+        tail = vm.read_log()[start:]
+        assert "UNDO\n" not in tail and "COMMIT\n" not in tail, tail
         phase2_trace = vm.close()
         vm = None
         for bad in BAD_MARKERS:
@@ -290,7 +303,7 @@ def main() -> int:
         print(
             f"PASS: writer_e2e_test "
             f"(edits={edit_count}, undo=1, redo=1, save_key=1, commits={commit_count}, "
-            f"disk_seq={seq}, reboot=RESTORED+cat:abc)"
+            f"disk_seq={seq}, reboot=RESTORED+cat:abc, cross_document_undo=blocked)"
         )
         return 0
     finally:
