@@ -102,19 +102,8 @@ const DOCK_STEP: i32 = 56;
 const DOCK_PAD: i32 = 14;
 const DOCK_H: i32 = 72;
 const DOCK_MARGIN: i32 = 14;
-// Window-local Settings geometry shared by painting, scrolling and hit testing.
-struct SettingsRows {
-    appearance: i32,
-    access: i32,
-    toggles: [i32; 2],
-    services: i32,
-    display: i32,
-    scale: i32,
-    resolution: i32,
-    note: i32,
-    height: i32,
-    end: i32,
-}
+// Ring-3 GUI snapshot staging buffer (single-threaded desktop loop on BSP).
+static mut KERNEL_SNAP: crate::display_proto::GuiSnapshot = unsafe { core::mem::zeroed() };
 const APPS: [&str; 11] = [
     "Files", "Writer", "Terminal", "Settings", "Tasks", "Software", "Monitor", "Alerts", "Player",
     "Network", "Search",
@@ -167,6 +156,8 @@ pub struct Desk {
     modes: [(u16, u16); 16],
     mode_count: usize,
     set_scroll: i32,
+    redraw_pending: bool,
+    paint_blocked: [bool; 11],
 }
 impl Desk {
     pub fn new(ram: usize, mut store: crate::storage::Storage, width: i32, height: i32) -> Self {
@@ -228,6 +219,8 @@ impl Desk {
             modes: [(0, 0); 16],
             mode_count: 0,
             set_scroll: 0,
+            redraw_pending: false,
+            paint_blocked: [false; 11],
         };
         if s.vol.enabled[0] {
             s.windows[0].desk = 0;
@@ -268,23 +261,20 @@ impl Desk {
     pub(super) fn sc(&self, v: i32) -> i32 {
         (v * self.effective_scale() as i32 + 50) / 100
     }
-    fn settings_rows(&self) -> SettingsRows {
+    fn settings_scroll_max(&self) -> i32 {
         let s = |v| self.sc(v);
         let appearance = (TITLE_H + 14 + s(30)).max(96);
-        let access = appearance + s(106);
-        let first = access + s(32) - 4;
-        let services = access + s(116);
-        let display = services + s(134);
-        let scale = display + s(42);
-        let resolution = scale + s(32) + s(12);
-        let note = resolution + s(32) + s(12);
-        SettingsRows {
-            appearance, access, toggles: [first, first + s(38)], services, display,
-            scale, resolution, note, height: s(32), end: note + s(30),
-        }
-    }
-    fn settings_scroll_max(&self) -> i32 {
-        (self.settings_rows().end + 12 - self.win_height(3)).max(0)
+        let end = appearance
+            + s(106)
+            + s(116)
+            + s(134)
+            + s(42)
+            + s(32)
+            + s(12)
+            + s(32)
+            + s(12)
+            + s(30);
+        (end + 12 - self.win_height(3)).max(0)
     }
     pub(super) fn dock_metrics(&self) -> (i32, i32, i32, i32) {
         let sc = self.effective_scale() as i32;
@@ -339,6 +329,7 @@ impl Desk {
                 (w.x, w.y, w.w, w.h) = normal;
             }
         }
+        crate::process::invalidate_all_gui();
     }
     pub fn effective_scale(&self) -> usize {
         match self.vol.ui_scale {
@@ -364,12 +355,21 @@ impl Desk {
     }
     pub fn save(&mut self) {
         if self.store.sync(&self.vol) {
-            self.dirty_doc = false;
+            if self.dirty_doc {
+                self.dirty_doc = false;
+                crate::process::invalidate_gui(1);
+            }
         } else {
             self.notice
                 .set("Save failed. Changes remain in memory only.");
-            self.raise(7)
+            self.raise(7);
+            crate::process::invalidate_gui(7);
         }
+    }
+    pub fn take_redraw_pending(&mut self) -> bool {
+        let p = self.redraw_pending;
+        self.redraw_pending = false;
+        p
     }
     fn media(&self) -> Option<crate::media::Bitmaps> {
         let f = &self.vol.files[self.doc];
@@ -428,6 +428,9 @@ impl Desk {
         }
         w.minimized = false;
         w.desk = self.space;
+        self.paint_blocked[i] = false;
+        crate::process::invalidate_gui(i);
+        crate::process::invalidate_gui(4);
         log(APPS[i]);
         log("\n")
     }
@@ -437,9 +440,11 @@ impl Desk {
             w.desk = 2;
             w.minimized = false;
             w.maximized = false;
+            self.paint_blocked[i] = false;
             if i == 8 {
                 self.playing = false
             }
+            crate::process::invalidate_gui(4);
         }
     }
     fn minimize(&mut self, i: usize) {
@@ -447,6 +452,7 @@ impl Desk {
             let w = &mut self.windows[i];
             w.desk = 2;
             w.minimized = true;
+            crate::process::invalidate_gui(4);
         }
     }
     fn maximized_bounds(&self) -> (i32, i32, i32, i32) {
@@ -474,6 +480,8 @@ impl Desk {
             w.maximized = true;
             log("WINDOW_MAXIMIZED\n");
         }
+        self.paint_blocked[i] = false;
+        crate::process::invalidate_gui(i);
     }
     pub fn move_to(&mut self, x: i32, y: i32) {
         self.anim = 0;
@@ -508,6 +516,7 @@ impl Desk {
                 _ => (self.w - full_w) / 2,
             };
             w.y = center_y;
+            crate::process::invalidate_gui(i);
         }
     }
     fn open(&mut self, i: usize) {
@@ -563,102 +572,477 @@ impl Desk {
             }
         }
     }
-    fn files(&mut self, c: u8) {
-        if self.mode != 0 {
-            if c == 27 {
-                self.mode = 0;
-                return;
-            }
-            if c != 13 {
-                self.name.edit(c);
-                return;
-            }
-            let s = self.name.str();
-            if self.vol.valid(s) {
-                if self.mode == b'r' {
-                    self.vol.files[self.sel].name.set(s)
-                } else {
-                    let data = self.vol.files[self.sel].data;
-                    if let Some(i) = self
-                        .vol
-                        .add(s, if self.mode == b'd' { data.str() } else { "" })
-                    {
-                        self.sel = i
-                    } else {
-                        self.notice.set("Volume full.");
-                        self.mode = 0;
-                        self.raise(7);
-                        return;
-                    }
-                }
-                self.mode = 0;
-                log("FILE\n")
+    fn write_snapshot(
+        &self,
+        out: &mut crate::display_proto::GuiSnapshot,
+        app_id: usize,
+        event_kind: u8,
+        event_a: i32,
+        event_b: i32,
+    ) {
+        let win = self.windows[app_id];
+        let win_h = self.win_height(app_id);
+        let (surf_w, surf_h) = crate::process::clamp_gui_surface(win.w, (win_h - TITLE_H).max(1));
+        out.magic = crate::display_proto::DISP_MAGIC;
+        out.version = crate::display_proto::DISP_VERSION;
+        out.app_id = app_id as u8;
+        out.event_kind = event_kind;
+        out.event_a = event_a;
+        out.event_b = event_b;
+        out.win_x = win.x;
+        out.win_y = win.y;
+        out.win_w = win.w;
+        out.win_h = win_h;
+        out.surf_w = surf_w;
+        out.surf_h = surf_h;
+        out.screen_w = self.w;
+        out.screen_h = self.h;
+        out.scale_pct = self.effective_scale() as u16;
+        out.theme = self.vol.theme as u8;
+        out.focused = u8::from(app_id == self.top());
+        out.reduced = u8::from(self.vol.reduced);
+        out.large = u8::from(self.vol.large);
+        out.online = u8::from(self.vol.online);
+        out.space = self.space as u8;
+        out.smp_online = u8::from(crate::smp::online());
+        out.store_status = match self.store.status() {
+            "Local disk" => 1,
+            "Save disabled" => 2,
+            _ => 0,
+        };
+        out.packages = u8::from(self.packages);
+        out.playing = u8::from(self.playing);
+        out.sel = self.sel as u8;
+        out.doc = self.doc as u8;
+        out.dirty_doc = u8::from(self.dirty_doc);
+        out.trash = u8::from(self.trash);
+        out.mode = self.mode;
+        out.choice = self.choice as u8;
+        out.ui_scale = self.vol.ui_scale;
+        out.mode_count = self.mode_count as u8;
+        out.name_len = self.name.len as u8;
+        out.query_len = self.query.len as u8;
+        out.cmd_len = self.cmd.len as u8;
+        out.notice_count = self.notice.len() as u8;
+        out.cursor = self.cursor as u16;
+        out.output_len = self.output.len as u16;
+        out.pref_w = self.vol.pref_w;
+        out.pref_h = self.vol.pref_h;
+        out.ram_kib = (self.ram * 4) as u32;
+        out.set_scroll = self.set_scroll;
+        out.calc_size = crate::process::BINARIES[0].len() as u32;
+        out.words_size = crate::process::BINARIES[1].len() as u32;
+        out.ticks = ticks();
+        out.frames = self.frames;
+        out.packets = self.packets;
+        out.frame = self.frame;
+
+        out.net_attached = u8::from(crate::net::attached());
+        out.net_dhcp_ok = u8::from(crate::net::dhcp_ok());
+        out.net_prefix = crate::net::prefix_len();
+        out.net_status_code = match crate::net::status() {
+            "Virtio-Net Online" => 3,
+            "DHCP Configured" => 2,
+            "Virtio-Net Attached" => 1,
+            _ => 0,
+        };
+        out.net_mac = crate::net::mac();
+        out.net_ip = crate::net::ip().unwrap_or([0; 4]);
+        out.net_gw = crate::net::gateway().unwrap_or([0; 4]);
+        out.net_dns = crate::net::dns().unwrap_or([0; 4]);
+        out.net_tx = crate::net::tx_packets();
+        out.net_rx = crate::net::rx_packets();
+
+        for idx in 0..2 {
+            let (r, c, f) = crate::process::health(idx);
+            out.proc_runs[idx] = r;
+            out.proc_crashes[idx] = c;
+            out.proc_fault[idx] = f;
+        }
+        for idx in 0..11 {
+            let (r, c, f) = crate::process::gui_health(idx);
+            out.gui_runs[idx] = r;
+            out.gui_crashes[idx] = c;
+            out.gui_fault[idx] = f;
+            out.windows_desk[idx] = self.windows[idx].desk as u8;
+            out.enabled[idx] = u8::from(self.vol.enabled[idx]);
+        }
+        for idx in 0..2 {
+            out.installed[idx] = u8::from(self.vol.installed[idx]);
+        }
+        out.modes = self.modes;
+
+        out.name = [0; 24];
+        let nl = self.name.len.min(24);
+        out.name[..nl].copy_from_slice(&self.name.str().as_bytes()[..nl]);
+        out.query = [0; 24];
+        let ql = self.query.len.min(24);
+        out.query[..ql].copy_from_slice(&self.query.str().as_bytes()[..ql]);
+        out.cmd = [0; 64];
+        let cl = self.cmd.len.min(64);
+        out.cmd[..cl].copy_from_slice(&self.cmd.str().as_bytes()[..cl]);
+        out.output = [0; 512];
+        let ol = self.output.len.min(512);
+        out.output[..ol].copy_from_slice(&self.output.str().as_bytes()[..ol]);
+
+        for k in 0..6 {
+            out.notices[k] = [0; 64];
+            let s = self.notice.entry(k);
+            let sl = s.len().min(64);
+            out.notices[k][..sl].copy_from_slice(&s.as_bytes()[..sl]);
+            out.notice_lens[k] = sl as u8;
+        }
+
+        let mut pack_scratch = [0u8; 2048];
+        for (idx, f) in self.vol.files.iter().enumerate() {
+            let dst = &mut out.files[idx];
+            dst.name = [0; 24];
+            dst.data = [0; 2048];
+            let fnl = f.name.len.min(24);
+            dst.name[..fnl].copy_from_slice(&f.name.str().as_bytes()[..fnl]);
+            dst.name_len = fnl as u8;
+            let fdl = f.data.len.min(2048);
+            dst.data[..fdl].copy_from_slice(&f.data.str().as_bytes()[..fdl]);
+            dst.data_len = fdl as u16;
+            dst.flags = (f.trash as u8) | ((f.locked as u8) << 1) | ((f.compressed as u8) << 2);
+            dst.packed_len = if f.compressed {
+                crate::codec::pack(&f.data.str().as_bytes()[..fdl], &mut pack_scratch) as u16
             } else {
-                self.notice
-                    .set("Choose a unique name without empty path parts.");
-                self.raise(7)
-            }
+                fdl as u16
+            };
+        }
+    }
+    fn dispatch_gui(&mut self, app_id: usize, event_kind: u8, event_a: i32, event_b: i32) {
+        if app_id >= 11 {
             return;
         }
-        let f = &mut self.vol.files[self.sel];
-        let valid = f.name.len > 0 && f.trash == self.trash;
-        if valid && c == b'p' {
-            f.locked = !f.locked;
-            log("ATTR\n");
-            return;
+        self.paint_blocked[app_id] = false;
+        let outcome = unsafe {
+            let snap = &mut *(&raw mut KERNEL_SNAP);
+            self.write_snapshot(snap, app_id, event_kind, event_a, event_b);
+            crate::process::run_gui(app_id, snap)
+        };
+        match outcome {
+            Ok(res) => {
+                for k in 0..res.intent_count {
+                    self.apply_intent(app_id, &res.intents[k]);
+                }
+            }
+            Err(fault) => {
+                self.notice.set(
+                    fmt(format_args!(
+                        "{} stopped ({}). Other windows unaffected.",
+                        APPS[app_id],
+                        crate::process::fault_label(fault)
+                    ))
+                    .str(),
+                );
+                self.raise(7);
+                crate::process::invalidate_gui(7);
+                if event_kind == crate::display_proto::EVENT_PAINT {
+                    self.paint_blocked[app_id] = true;
+                    self.redraw_pending = true;
+                }
+            }
         }
-        if valid && f.locked && (c == 144 || c == b'r' || c == b'c') {
-            self.notice.set("Read only. Press P in Files to unlock.");
-            self.raise(7);
-            return;
-        }
-        match c {
-            b'c' if valid && !self.trash => {
-                f.compressed = !f.compressed;
-                log("COMPRESSION\n")
-            }
-            b't' => {
-                self.trash = !self.trash;
-                self.sel = self
-                    .vol
-                    .files
-                    .iter()
-                    .position(|f| f.name.len > 0 && f.trash == self.trash)
-                    .unwrap_or(0)
-            }
-            b'n' | b'd' | b'r' if !self.trash && (c == b'n' || valid) => {
-                self.mode = c;
-                self.name.len = 0
-            }
-            144 if valid => {
-                if self.trash {
-                    f.name.len = 0;
-                    f.data.len = 0;
-                    f.trash = false
-                } else {
-                    f.trash = true
+    }
+    fn apply_intent(&mut self, app_id: usize, intent: &crate::process::GuiIntent) {
+        use crate::display_proto::*;
+        match intent.kind {
+            INTENT_WRITER_EDIT => {
+                if self.vol.files[self.doc].locked {
+                    self.notice.set("Read only. Press P in Files to unlock.");
+                    self.raise(7);
+                    crate::process::invalidate_gui(7);
+                    return;
                 }
-                if self.sel == self.doc {
-                    self.close(1)
+                let op = intent.a as u8;
+                let cur = (intent.b as usize).min(self.vol.files[self.doc].data.len);
+                let ch = intent.data[0];
+                if op == 1 && cur == 0 {
+                    return;
                 }
-            }
-            13 if valid => {
-                if self.trash {
-                    f.trash = false
-                } else {
-                    self.open(self.sel)
+                if op > 2 {
+                    return;
                 }
-            }
-            142 | 143 => {
-                for _ in 0..8 {
-                    self.sel = (self.sel + if c == 142 { 7 } else { 1 }) % 8;
-                    let f = &self.vol.files[self.sel];
-                    if f.name.len > 0 && f.trash == self.trash {
-                        break;
+                let prev_cursor = self.cursor;
+                let prev_data = self.vol.files[self.doc].data;
+                match crate::process::run_writer(prev_data.str(), cur, op, ch) {
+                    Ok((nc, updated)) => {
+                        push_undo(prev_cursor, &prev_data);
+                        clear_redo();
+                        self.cursor = nc;
+                        self.vol.files[self.doc].data = updated;
+                        self.dirty_doc = true;
+                        if op == 0 {
+                            log("EDIT\n");
+                        }
+                        crate::process::invalidate_gui(1);
+                    }
+                    Err(code) => {
+                        self.notice.set(
+                            fmt(format_args!(
+                                "Writer stopped ({}). Document unchanged.",
+                                crate::process::fault_label(code)
+                            ))
+                            .str(),
+                        );
+                        self.raise(7);
+                        crate::process::invalidate_gui(7);
                     }
                 }
+            }
+            INTENT_WRITER_UNDO => {
+                if self.vol.files[self.doc].locked {
+                    self.notice.set("Read only. Press P in Files to unlock.");
+                    self.raise(7);
+                    crate::process::invalidate_gui(7);
+                    return;
+                }
+                let f = &mut self.vol.files[self.doc];
+                if let Some((uc, udata)) = pop_undo() {
+                    push_redo(self.cursor, &f.data);
+                    self.cursor = uc.min(udata.len);
+                    f.data = udata;
+                    self.dirty_doc = true;
+                    log("UNDO\n");
+                    crate::process::invalidate_gui(1);
+                }
+            }
+            INTENT_WRITER_REDO => {
+                if self.vol.files[self.doc].locked {
+                    self.notice.set("Read only. Press P in Files to unlock.");
+                    self.raise(7);
+                    crate::process::invalidate_gui(7);
+                    return;
+                }
+                let f = &mut self.vol.files[self.doc];
+                if let Some((rc, rdata)) = pop_redo() {
+                    push_undo(self.cursor, &f.data);
+                    self.cursor = rc.min(rdata.len);
+                    f.data = rdata;
+                    self.dirty_doc = true;
+                    log("REDO\n");
+                    crate::process::invalidate_gui(1);
+                }
+            }
+            INTENT_WRITER_SAVE => {
+                log("SAVE_KEY\n");
+                self.save();
+                if !self.dirty_doc {
+                    self.notice.set(
+                        fmt(format_args!(
+                            "Saved {} ({} B)",
+                            self.vol.files[self.doc].name.str(),
+                            self.vol.files[self.doc].data.len
+                        ))
+                        .str(),
+                    );
+                    crate::process::invalidate_gui(7);
+                }
+                crate::process::invalidate_gui(1);
+            }
+            INTENT_WRITER_SET_CURSOR => {
+                self.cursor = (intent.a as usize).min(self.vol.files[self.doc].data.len);
+                crate::process::invalidate_gui(1);
+            }
+            INTENT_FILE_KEY => {
+                self.apply_file_key(intent.a as u8);
+                crate::process::invalidate_all_gui();
+            }
+            INTENT_FILE_SELECT => {
+                self.apply_file_select(intent.a as usize);
+                crate::process::invalidate_gui(0);
+            }
+            INTENT_FILE_NAME_EDIT => {
+                let dlen = (intent.data_len as usize).min(24);
+                self.apply_file_name_edit(intent.a as u8, &intent.data[..dlen]);
+                crate::process::invalidate_gui(0);
+            }
+            INTENT_TERMINAL_EXEC => {
+                let dlen = (intent.data_len as usize).min(64);
+                if let Ok(s) = core::str::from_utf8(&intent.data[..dlen]) {
+                    self.cmd.set(s);
+                }
+                self.shell();
+                crate::process::invalidate_all_gui();
+            }
+            INTENT_TERMINAL_CMD_EDIT => {
+                let dlen = (intent.data_len as usize).min(64);
+                if let Ok(s) = core::str::from_utf8(&intent.data[..dlen]) {
+                    if s.bytes().all(|b| (32..127).contains(&b)) {
+                        self.cmd.set(s);
+                        crate::process::invalidate_gui(2);
+                    }
+                }
+            }
+            INTENT_SETTINGS_ACTION => match intent.a {
+                1 if intent.b <= 2 => {
+                    self.vol.theme = intent.b as usize;
+                    log("THEME\n");
+                    crate::process::invalidate_all_gui();
+                }
+                2 => {
+                    self.vol.reduced = !self.vol.reduced;
+                    self.anim = 0;
+                    crate::process::invalidate_all_gui();
+                }
+                3 => {
+                    self.vol.large = !self.vol.large;
+                    crate::process::invalidate_all_gui();
+                }
+                4 => {
+                    self.set_scroll = (intent.b as i32).clamp(0, self.settings_scroll_max());
+                    crate::process::invalidate_gui(3);
+                }
+                5 if intent.b <= 4 => {
+                    self.vol.ui_scale = intent.b as u8;
+                    self.apply_scale();
+                    self.set_scroll = self.set_scroll.min(self.settings_scroll_max());
+                    log("SCALE\n");
+                    crate::process::invalidate_all_gui();
+                }
+                6 => {
+                    let col = intent.b as usize;
+                    let n = self.mode_count.min(4) + 1;
+                    if col < n {
+                        let (mw, mh) = if col == 0 {
+                            (0, 0)
+                        } else {
+                            self.modes[col - 1]
+                        };
+                        if self.store.save_display(mw, mh) {
+                            self.vol.pref_w = mw;
+                            self.vol.pref_h = mh;
+                            log("RES\n");
+                            crate::process::invalidate_gui(3);
+                        } else {
+                            self.notice
+                                .set("Resolution was not saved. Check storage in Files.");
+                            self.raise(7);
+                            crate::process::invalidate_gui(7);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            INTENT_TASK_ACTION => {
+                let target = intent.a as usize;
+                if target < 10 {
+                    if intent.b != 0 {
+                        self.close(target);
+                    } else {
+                        self.raise(target);
+                    }
+                    crate::process::invalidate_gui(4);
+                }
+            }
+            INTENT_SOFTWARE_ACTION => match intent.a {
+                1 => {
+                    self.packages = !self.packages;
+                    crate::process::invalidate_gui(5);
+                }
+                2 if self.packages && (intent.b as usize) < 2 => {
+                    self.package(intent.b as usize);
+                    crate::process::invalidate_gui(5);
+                    crate::process::invalidate_gui(6);
+                    crate::process::invalidate_gui(7);
+                }
+                3 if !self.packages => {
+                    let row = intent.b as usize;
+                    if row < 10 && row != 5 && row != 7 {
+                        self.vol.enabled[row] = !self.vol.enabled[row];
+                        if !self.vol.enabled[row] {
+                            self.close(row);
+                        }
+                        crate::process::invalidate_gui(5);
+                        crate::process::invalidate_gui(4);
+                    }
+                }
+                _ => {}
+            },
+            INTENT_ALERT_ACTION => match intent.a {
+                1 => {
+                    self.notice.clear();
+                    crate::process::invalidate_gui(7);
+                }
+                2 => {
+                    self.notice.remove(intent.b as usize);
+                    crate::process::invalidate_gui(7);
+                }
+                _ => {}
+            },
+            INTENT_PLAYER_ACTION => {
+                if let Some(m) = self.media() {
+                    match intent.a {
+                        1 if m.frames() > 1 => {
+                            self.playing = !self.playing;
+                            log("PLAYBACK\n");
+                            crate::process::invalidate_gui(8);
+                        }
+                        2 => {
+                            self.frame = (intent.b as u64) % m.frames();
+                            crate::process::invalidate_gui(8);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            INTENT_NETWORK_ACTION => match intent.a {
+                1 => {
+                    self.vol.online = !self.vol.online;
+                    crate::process::invalidate_all_gui();
+                }
+                2 if self.vol.online => {
+                    crate::net::submit();
+                    crate::process::invalidate_gui(9);
+                }
+                _ => {}
+            },
+            INTENT_SEARCH_ACTION => match intent.a {
+                1 => {
+                    let dlen = (intent.data_len as usize).min(24);
+                    if let Ok(s) = core::str::from_utf8(&intent.data[..dlen]) {
+                        if s.bytes().all(|b| (32..127).contains(&b)) {
+                            self.query.set(s);
+                        }
+                    }
+                    self.choice = intent.b as usize;
+                    crate::process::invalidate_gui(10);
+                }
+                2 => {
+                    self.launch(intent.b as usize);
+                    crate::process::invalidate_gui(10);
+                }
+                3 => {
+                    self.choice = (intent.b as usize).min(18);
+                    crate::process::invalidate_gui(10);
+                }
+                _ => {}
+            },
+            INTENT_DESK_CLOSE_SELF => {
+                self.close(app_id);
             }
             _ => {}
+        }
+    }
+    fn ensure_valid_doc(&mut self) {
+        if self.vol.files[self.doc].name.len == 0 || self.vol.files[self.doc].trash {
+            self.playing = false;
+            self.frame = 0;
+            if let Some(j) = self
+                .vol
+                .files
+                .iter()
+                .position(|f| f.name.len > 0 && !f.trash)
+            {
+                self.doc = j;
+                self.cursor = 0
+            } else {
+                self.close(1)
+            }
+            crate::process::invalidate_gui(1);
+            crate::process::invalidate_gui(8);
         }
     }
     fn package(&mut self, i: usize) {
@@ -787,171 +1171,10 @@ impl Desk {
             18 => self.snap(2),
             21 => self.snap(0),
             27 if i != 0 || self.mode == 0 => self.close(i),
-            _ => match i {
-                0 => self.files(c),
-                1 => {
-                    let f = &mut self.vol.files[self.doc];
-                    if f.locked && !matches!(c, 140 | 141 | 19) {
-                        self.notice.set("Read only. Press P in Files to unlock.");
-                        self.raise(7);
-                        return;
-                    }
-                    let p = &mut self.cursor;
-                    match c {
-                        140 => *p = p.saturating_sub(1),
-                        141 => *p = (*p + 1).min(f.data.len),
-                        26 => {
-                            if let Some((uc, udata)) = pop_undo() {
-                                push_redo(*p, &f.data);
-                                *p = uc.min(udata.len);
-                                f.data = udata;
-                                self.dirty_doc = true;
-                                log("UNDO\n");
-                            }
-                        }
-                        25 => {
-                            if let Some((rc, rdata)) = pop_redo() {
-                                push_undo(*p, &f.data);
-                                *p = rc.min(rdata.len);
-                                f.data = rdata;
-                                self.dirty_doc = true;
-                                log("REDO\n");
-                            }
-                        }
-                        19 => {
-                            log("SAVE_KEY\n");
-                            self.save();
-                            if !self.dirty_doc {
-                                self.notice.set(
-                                    fmt(format_args!(
-                                        "Saved {} ({} B)",
-                                        self.vol.files[self.doc].name.str(),
-                                        self.vol.files[self.doc].data.len
-                                    ))
-                                    .str(),
-                                );
-                            }
-                        }
-                        8 | 144 | 13 | 32..=126 => {
-                            let (op, ch) = match c {
-                                8 if *p > 0 => (1, 0),
-                                144 => (2, 0),
-                                13 => (0, 10),
-                                32..=126 => (0, c),
-                                _ => return,
-                            };
-                            let prev_cursor = *p;
-                            let prev_data = f.data;
-                            match crate::process::run_writer(f.data.str(), *p, op, ch) {
-                                Ok((nc, updated)) => {
-                                    push_undo(prev_cursor, &prev_data);
-                                    clear_redo();
-                                    *p = nc;
-                                    f.data = updated;
-                                    self.dirty_doc = true;
-                                    if op == 0 {
-                                        log("EDIT\n");
-                                    }
-                                }
-                                Err(code) => {
-                                    self.notice.set(
-                                        fmt(format_args!(
-                                            "Writer stopped ({}). Document unchanged.",
-                                            crate::process::fault_label(code)
-                                        ))
-                                        .str(),
-                                    );
-                                    self.raise(7);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                2 => {
-                    if c == 13 {
-                        self.shell()
-                    } else {
-                        self.cmd.edit(c)
-                    }
-                }
-                3 => {
-                    if c == 52 {
-                        self.vol.reduced = !self.vol.reduced;
-                        self.anim = 0
-                    } else if c == 53 {
-                        self.vol.large = !self.vol.large
-                    } else if (49..=51).contains(&c) {
-                        self.vol.theme = (c - 49) as usize;
-                        log("THEME\n")
-                    } else if c == 142 {
-                        self.set_scroll = (self.set_scroll - 36).max(0);
-                    } else if c == 143 {
-                        self.set_scroll = (self.set_scroll + 36).min(self.settings_scroll_max());
-                    }
-                }
-                5 => match c {
-                    32 => self.packages = !self.packages,
-                    49 | 50 if self.packages => self.package((c - 49) as usize),
-                    _ => {}
-                },
-                7 => {
-                    if c == 32 {
-                        self.notice.clear()
-                    } else if c == 13 {
-                        self.notice.remove(0)
-                    }
-                }
-                8 => {
-                    if let Some(m) = self.media() {
-                        match c {
-                            32 if m.frames() > 1 => {
-                                self.playing = !self.playing;
-                                log("PLAYBACK\n")
-                            }
-                            140 => self.frame = self.frame.saturating_sub(1),
-                            141 => self.frame = (self.frame + 1) % m.frames(),
-                            _ => {}
-                        }
-                    }
-                }
-                9 => {
-                    if c == 32 {
-                        self.vol.online = !self.vol.online
-                    } else if c == 13 && self.vol.online {
-                        crate::net::submit();
-                    }
-                }
-                10 => match c {
-                    13 => self.launch(self.choice),
-                    142 => self.choice = self.choice.saturating_sub(1),
-                    143 => {
-                        let count = self.matches().count();
-                        self.choice = (self.choice + 1).min(count.saturating_sub(1))
-                    }
-                    _ => {
-                        self.choice = 0;
-                        self.query.edit(c)
-                    }
-                },
-                _ => {}
-            },
+            _ if i < 11 => self.dispatch_gui(i, crate::display_proto::EVENT_KEY, c as i32, 0),
+            _ => {}
         }
-        if self.vol.files[self.doc].name.len == 0 || self.vol.files[self.doc].trash {
-            self.playing = false;
-            self.frame = 0;
-            if let Some(j) = self
-                .vol
-                .files
-                .iter()
-                .position(|f| f.name.len > 0 && !f.trash)
-            {
-                self.doc = j;
-                self.cursor = 0
-            } else {
-                self.close(1)
-            }
-        }
+        self.ensure_valid_doc();
     }
     pub fn click(&mut self, x: i32, y: i32) {
         log("CLICK\n");
@@ -991,78 +1214,11 @@ impl Desk {
                     self.drag = Some((a, b))
                 }
             } else {
-                let row = ((b - 94).max(0) / 36) as usize;
-                match i {
-                    0 => self.file_click(a, b, w.w, wh),
-                    3 => {
-                        let rows = self.settings_rows();
-                        let scroll = self.set_scroll.min(self.settings_scroll_max());
-                        let hit = |start: i32, height: i32| {
-                            let top = start - scroll;
-                            top >= TITLE_H && top + height <= wh - 12
-                                && (top..top + height).contains(&b)
-                        };
-                        let column = |step: i32, gap: i32, count: usize| {
-                            let offset = a - 20;
-                            (offset >= 0 && offset < step * count as i32 && offset % step < step - gap)
-                                .then(|| (offset / step) as usize)
-                        };
-                        if hit(rows.appearance, self.sc(92)) {
-                            if let Some(col) = column((w.w - 64) / 3 + 12, 12, 3) {
-                                self.key(49 + col as u8);
-                            }
-                        } else if let Some(j) = rows.toggles.iter().position(|&v| hit(v, rows.height)) {
-                            if (20..w.w - 20).contains(&a) {
-                                self.key(52 + j as u8);
-                            }
-                        } else if hit(rows.scale, rows.height) {
-                            let Some(col) = column((w.w - 40) / 5, 6, 5) else { return };
-                            self.vol.ui_scale = col as u8;
-                            self.apply_scale();
-                            self.set_scroll = scroll.min(self.settings_scroll_max());
-                            log("SCALE\n");
-                        } else if hit(rows.resolution, rows.height) {
-                            let n = self.mode_count.min(4) + 1;
-                            let Some(col) = column((w.w - 40) / n as i32, 6, n) else { return };
-                            let (mw, mh) = if col == 0 { (0, 0) } else { self.modes[col - 1] };
-                            if self.store.save_display(mw, mh) {
-                                self.vol.pref_w = mw;
-                                self.vol.pref_h = mh;
-                                log("RES\n");
-                            } else {
-                                self.notice.set("Resolution was not saved. Check storage in Files.");
-                                self.raise(7);
-                            }
-                        }
-                    }
-                    4 if b >= 94 && row < 10 => {
-                        if a > w.w - 102 {
-                            self.close(row)
-                        } else {
-                            self.raise(row)
-                        }
-                    }
-                    5 if b < 94 => self.packages = !self.packages,
-                    5 if self.packages => {
-                        if row < 2 {
-                            self.package(row)
-                        }
-                    }
-                    5 if b >= 94 && row < 10 && row != 5 && row != 7 => {
-                        self.vol.enabled[row] = !self.vol.enabled[row];
-                        if !self.vol.enabled[row] {
-                            self.close(row)
-                        }
-                    }
-                    7 if b >= 98 => self.notice.remove(((b - 98) / 56) as usize),
-                    8 => self.key(32),
-                    9 => self.key(if b < 175 { 32 } else { 13 }),
-                    10 if b >= 94 && row < 9 => self.launch(self.choice.saturating_sub(8) + row),
-                    _ => {}
-                }
+                self.dispatch_gui(i, crate::display_proto::EVENT_CLICK, a, b);
             }
             break;
         }
+        self.ensure_valid_doc();
     }
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
         let prev = self.hovered;
@@ -1097,8 +1253,18 @@ impl Desk {
                 self.playing = false
             }
         }
+        if changed {
+            crate::process::invalidate_gui(9);
+        }
+        let mon_tick = t / 100 != prev / 100 && self.windows[6].desk == self.space;
+        if mon_tick {
+            crate::process::invalidate_gui(6);
+        }
+        if update && self.windows[8].desk == self.space {
+            crate::process::invalidate_gui(8);
+        }
         changed
-            || (t / 100 != prev / 100 && self.windows[6].desk == self.space)
+            || mon_tick
             || prev < self.anim
             || (update && self.windows[8].desk == self.space)
     }
@@ -1162,7 +1328,6 @@ impl Desk {
             g.rect(x + 1, y + 1, w - 2, TITLE_H - 1, 17, title_bg, if focused { 245 } else { 180 });
             // Square off bottom corners of titlebar tint cleanly
             g.rect(x + 1, y + TITLE_H - 16, w - 2, 16, 0, title_bg, if focused { 245 } else { 180 });
-            ui::divider(g, x, y + TITLE_H, w, sub, if dark { 42 } else { 52 });
             // Window controls (Close / Minimize / Maximize-Restore)
             let dots = if focused {
                 [0xff5f57, 0xfebc2e, 0x28c840]
@@ -1204,380 +1369,41 @@ impl Desk {
                 28,
             );
 
-            let a = x + 24;
-            let b = y + TITLE_H + 14;
-            let row = |j: usize| y + TITLE_H + self.sc(52) + j as i32 * self.sc(36);
-            let foot_y = y + win_h - self.sc(38);
-            match i {
-                0 => self.file_paint(g, x, y, w, win_h, c, sub, accent),
-                1 | 2 => {
-                    let f = &self.vol.files[self.doc];
-                    let (s, pos) = if i == 1 {
-                        (f.data.str(), self.cursor)
-                    } else {
-                        (self.output.str(), usize::MAX)
-                    };
-                    let header = if i == 1 {
-                        f.name.str()
-                    } else {
-                        "Luma shell"
-                    };
-                    g.text(a, b, header, 1, accent);
-                    let mut u = a;
-                    let mut v = row(0);
-                    let line_h = self.sc(21);
-                    let bottom_limit = foot_y - self.sc(26);
-                    let max_lines = ((bottom_limit - row(0)) / line_h).max(1);
-                    let byte_adv = |b: u8, sc: usize| {
-                        Canvas::text_width_scaled(
-                            core::str::from_utf8(core::slice::from_ref(&b)).unwrap_or(" "),
-                            0,
-                            sc,
-                        )
-                    };
-                    if i == 1 {
-                        let mut col = a;
-                        let mut lines = 0;
-                        for ch in s.bytes().take(pos).chain([0]) {
-                            if col > x + w - 44 {
-                                col = a;
-                                lines += 1
-                            }
-                            if ch == 10 {
-                                col = a;
-                                lines += 1
-                            } else if ch != 0 {
-                                col += byte_adv(ch, g.scale_pct)
+            // Ring-3 GUI client rendering via SurfacePool + on-demand Paint fallback.
+            let client_h = (win_h - TITLE_H).max(1);
+            if let Some((surf, sw, sh)) = crate::process::cached_gui_surface(i, w, client_h) {
+                g.blit_client_surface(x, y, w, win_h, surf, sw, sh, bg);
+            } else if !self.paint_blocked[i] {
+                let res = unsafe {
+                    let snap = &mut *(&raw mut KERNEL_SNAP);
+                    self.write_snapshot(snap, i, crate::display_proto::EVENT_PAINT, 0, 0);
+                    crate::process::run_gui(i, snap)
+                };
+                match res {
+                    Ok(out) => {
+                        if let Some(slot_idx) = out.surface_slot {
+                            if let Some((surf, sw, sh)) = crate::process::surface_pixels(slot_idx) {
+                                g.blit_client_surface(x, y, w, win_h, surf, sw, sh, bg);
                             }
                         }
-                        v -= (lines - (max_lines - 1)).max(0) * line_h;
                     }
-                    for (j, ch) in s.bytes().chain([0]).enumerate() {
-                        if u > x + w - 44 {
-                            u = a;
-                            v += line_h
-                        }
-                        if v > bottom_limit {
-                            break;
-                        }
-                        if v < row(0) {
-                            if ch == 10 {
-                                u = a;
-                                v += line_h
-                            } else if ch != 0 {
-                                u += byte_adv(ch, g.scale_pct)
-                            }
-                            continue;
-                        }
-                        if j == pos {
-                            g.rect(u, v, 2, self.sc(19), 1, accent, 256)
-                        }
-                        if ch == 10 {
-                            u = a;
-                            v += line_h
-                        } else if ch != 0 {
-                            u = g.text(u, v, &s[j..j + 1], 0, c)
-                        }
-                    }
-                    ui::divider(g, x + 18, foot_y - 10, w - 36, sub, 40);
-                    if i == 2 {
-                        ui::card(g, x + 18, foot_y - 4, w - 36, 30, 8, 0x1a2238, 256, accent, 55);
-                        g.text(
-                            a + 4,
-                            foot_y + 1,
-                            fmt(format_args!("> {}_", self.cmd.str())).str(),
-                            0,
-                            0x6ee7c0,
-                        );
-                    } else {
-                        let state = if self.dirty_doc { "Unsaved" } else { "Saved" };
-                        let full = fmt(format_args!(
-                            "{}  /  {}  /  {}/2048 B  /  cur {}  /  Ctrl+Z/Y/S",
-                            state,
-                            self.store.status(),
-                            s.len(),
-                            pos
-                        ));
-                        let max_w = (w - 48).max(80);
-                        let foot_s = if Canvas::text_width_scaled(full.str(), 0, g.scale_pct) <= max_w {
-                            full
-                        } else {
-                            let mid = fmt(format_args!(
-                                "{}  /  {}/2048 B  /  cur {}  /  ^Z/^Y/^S",
-                                state,
-                                s.len(),
-                                pos
-                            ));
-                            if Canvas::text_width_scaled(mid.str(), 0, g.scale_pct) <= max_w {
-                                mid
-                            } else {
-                                fmt(format_args!("{}  /  {}/2048 B", state, s.len()))
-                            }
-                        };
-                        g.text(
-                            a,
-                            foot_y + 2,
-                            foot_s.str(),
-                            0,
-                            if self.dirty_doc { accent } else { sub },
-                        );
-                    }
-                }
-                3 => self.settings(g, x, y, w, win_h, c, sub, accent),
-                5 if self.packages => {
-                    g.text(
-                        a,
-                        b,
-                        "Local packages     /     Space for desktop components",
-                        0,
-                        accent,
-                    );
-                    for j in 0..2 {
-                        let ry = row(j);
-                        let card_bg = if dark { 0x1f2842 } else { 0xedf1fa };
-                        ui::card(g, x + 18, ry - 6, w - 36, 34, 10, card_bg, 256, sub, 28);
-                        g.text(
-                            a + 6,
-                            ry,
-                            if j == 0 {
-                                "1    Calculator   (calc)"
-                            } else {
-                                "2    Word count   (wc)"
-                            },
-                            0,
-                            c,
-                        );
-                        let sz = fmt(format_args!("{} B", crate::process::BINARIES[j].len()));
-                        g.text(x + w - 180, ry, sz.str(), 0, sub);
-                        let act = if self.vol.installed[j] {
-                            "Remove"
-                        } else {
-                            "Install"
-                        };
-                        ui::button(
-                            g,
-                            x + w - 102,
-                            ry - 2,
-                            74,
-                            26,
-                            8,
-                            act,
-                            if self.vol.installed[j] { 0x3b2a3c } else { accent },
-                            if self.vol.installed[j] { 190 } else { 245 },
-                            WHITE,
-                            sub,
-                            24,
-                        );
-                    }
-                    g.text(a, foot_y - 26, "Run installed commands in Terminal.", 0, sub);
-                    g.text(a, foot_y, self.store.status(), 0, sub);
-                }
-                4 | 5 => {
-                    g.text(
-                        a,
-                        b,
-                        if i == 4 {
-                            "Select to focus   /   End closes the window"
-                        } else {
-                            "Components   /   Click a row to toggle. Space for packages"
-                        },
-                        0,
-                        sub,
-                    );
-                    for j in 0..10 {
-                        let ry = row(j);
-                        if ry + 24 > foot_y {
-                            break;
-                        }
-                        let desk = self.windows[j].desk;
-                        if j % 2 == 0 {
-                            g.rect(x + 18, ry - 5, w - 36, 30, 8, sub, 16);
-                        }
-                        g.text(a, ry, APPS[j], 0, c);
-                        let status = if i == 5 {
-                            if j == 5 || j == 7 {
-                                "Required"
-                            } else if self.vol.enabled[j] {
-                                "Enabled"
-                            } else {
-                                "Disabled"
-                            }
-                        } else {
-                            ["Desk 01", "Desk 02", "Closed"][desk]
-                        };
-                        g.text(
-                            a + 185,
-                            ry,
-                            status,
-                            0,
-                            if i == 5 && self.vol.enabled[j] { accent } else { sub },
-                        );
-                        if i == 4 && desk < 2 {
-                            g.text(x + w - 76, ry, "End", 0, accent);
-                        }
-                    }
-                }
-                6 => {
-                    let canvas_kib = (self.w as usize) * (self.h as usize) * 4 / 1024;
-                    let stats = [
-                        fmt(format_args!("Display resolution     {} x {}", self.w, self.h)),
-                        fmt(format_args!(
-                            "Conventional memory at boot     {} KiB",
-                            self.ram * 4
-                        )),
-                        fmt(format_args!("Framebuffer canvas     {} KiB", canvas_kib)),
-                        fmt(format_args!(
-                            "Online CPUs     {}",
-                            if crate::smp::online() { 2 } else { 1 }
-                        )),
-                        fmt(format_args!("PIT ticks     {}", t)),
-                        fmt(format_args!("Compositions     {}", self.frames)),
-                        fmt(format_args!(
-                            "Open windows     {}",
-                            self.windows.iter().filter(|w| w.desk < 2).count()
-                        )),
-                        {
-                            let (cr, cc, cf) = crate::process::health(0);
-                            let (wr, wc, wf) = crate::process::health(1);
+                    Err(fault) => {
+                        self.notice.set(
                             fmt(format_args!(
-                                "User procs     calc {}/{} ({})  wc {}/{} ({})",
-                                cr,
-                                cc,
-                                crate::process::fault_label(cf),
-                                wr,
-                                wc,
-                                crate::process::fault_label(wf)
-                            ))
-                        },
-                    ];
-                    g.text(a, b, "System telemetry", 1, accent);
-                    for (j, s) in stats.iter().enumerate() {
-                        let ry = row(j);
-                        let card_bg = if dark { 0x1e2640 } else { 0xedf1fa };
-                        g.border_rect(x + 18, ry - 5, w - 36, 30, 9, card_bg, 220, sub, 22);
-                        g.text(a + 6, ry, s.str(), 0, c);
-                    }
-                }
-                7 => self.notice.paint(g, x, y, w, win_h, c, sub),
-                8 => {
-                    if let Some(m) = self.media() {
-                        g.text(a, b, self.vol.files[self.doc].name.str(), 1, c);
-                        let stage_h = (foot_y - row(0) - 16).max(200);
-                        g.border_rect(a, row(0), w - 48, stage_h, 14, 0x12192e, 256, sub, 40);
-                        m.draw(g, x + w / 2, row(0) + stage_h / 2, self.frame);
-                        let action = if m.frames() == 1 {
-                            "Still image"
-                        } else if self.playing {
-                            "Space to pause"
-                        } else {
-                            "Space to play"
-                        };
-                        g.text(
-                            a,
-                            foot_y,
-                            fmt(format_args!(
-                                "{} of {}    /    {}",
-                                self.frame % m.frames() + 1,
-                                m.frames(),
-                                action
+                                "{} stopped ({}). Other windows unaffected.",
+                                APPS[i],
+                                crate::process::fault_label(fault)
                             ))
                             .str(),
-                            0,
-                            c,
                         );
-                    } else {
-                        g.text(a, b, "Open a bitmap in Writer, then return here", 1, c);
-                        g.text(
-                            a,
-                            row(1),
-                            "Supports plain PBM (P1) images up to 128 x 96.",
-                            0,
-                            sub,
-                        );
-                        g.text(
-                            a,
-                            row(2),
-                            "Join frames of equal size for 4 fps playback.",
-                            0,
-                            sub,
-                        );
-                    }
-                }
-                9 => {
-                    let up = self.vol.online;
-                    let card_bg = if dark { 0x1e2640 } else { 0xedf1fa };
-                    g.border_rect(x + 18, b + 8, w - 36, 56, 12, card_bg, 256, if up { 0x2ec49c } else { sub }, if up { 100 } else { 32 });
-                    g.rect(a + 8, b + 29, 10, 10, 5, if up { 0x2ec49c } else { 0x8a95ad }, 256);
-                    g.text(
-                        a + 28,
-                        b + 23,
-                        if up {
-                            "Loopback up   /   Space to disable"
-                        } else {
-                            "Loopback down   /   Space to enable"
-                        },
-                        1,
-                        c,
-                    );
-                    g.border_rect(x + 18, b + 82, w - 36, 56, 12, card_bg, 256, sub, 28);
-                    g.text(
-                        a + 8,
-                        b + 99,
-                        fmt(format_args!(
-                            "Enter   /   Echo 127.0.0.1      Replies {}",
-                            self.packets
-                        ))
-                        .str(),
-                        0,
-                        accent,
-                    );
-                }
-                _ => {
-                    g.border_rect(
-                        x + 18,
-                        b - 4,
-                        w - 36,
-                        36,
-                        10,
-                        if dark { 0x1f2842 } else { 0xedf1fa },
-                        256,
-                        accent,
-                        85,
-                    );
-                    g.text(
-                        a + 4,
-                        b + 3,
-                        fmt(format_args!("Find   /   {}_", self.query.str())).str(),
-                        1,
-                        accent,
-                    );
-                    for (j, n) in self
-                        .matches()
-                        .skip(self.choice.saturating_sub(8))
-                        .take(9)
-                        .enumerate()
-                    {
-                        let ry = row(j);
-                        if ry + 24 > y + win_h - 10 {
-                            break;
-                        }
-                        if j == self.choice.min(8) {
-                            g.border_rect(x + 18, ry - 5, w - 36, 32, 9, accent, 38, accent, 70)
-                        }
-                        g.text(
-                            a + 4,
-                            ry,
-                            if n < 11 {
-                                APPS[n]
-                            } else {
-                                self.vol.files[n - 11].name.str()
-                            },
-                            0,
-                            c,
-                        );
+                        self.paint_blocked[i] = true;
+                        self.raise(7);
+                        crate::process::invalidate_gui(7);
+                        self.redraw_pending = true;
                     }
                 }
             }
+            ui::divider(g, x, y + TITLE_H, w, sub, if dark { 42 } else { 52 });
         }
         // Floating centered glass dock
         let (dx, dy, dw, dh) = self.dock_rect();

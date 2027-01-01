@@ -33,11 +33,11 @@ pub extern "C" fn app_entry() -> ! {
     assert!(handle_attenuate(a, RIGHT_IPC_DEFAULT) == -13);
     assert!(ipc_recv(a, &mut buf, 0) == Err(-13));
 
-    for i in 0..4u8 {
+    for i in 0..8u8 {
         assert!(ipc_send(a, &[i + 10], 0) == Ok(1));
     }
     assert!(ipc_send(a, &[99], 0) == Err(-11));
-    for i in 0..4u8 {
+    for i in 0..8u8 {
         assert!(ipc_recv(b, &mut buf, 0) == Ok((1, None)) && buf[0] == i + 10);
     }
     assert!(ipc_recv(b, &mut buf, 0) == Err(-11));

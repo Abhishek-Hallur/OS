@@ -81,6 +81,7 @@ try:
         wait('FILE_COMMANDS_OK')
         wait('FAULTS_CONTAINED')
         wait('WRITER_CRASH_SAFE')
+        wait('GUI_CRASH_SAFE')
         wait('USER_OK')
         wait('CODEC_OK')
         wait('ROUNDTRIPS_512')

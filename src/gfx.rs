@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use fontdue::{Font, FontSettings};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
-use crate::hal::Screen;
+use crate::hal::{Pool, Screen};
 
 const WALL: &[u8] = include_bytes!("../out/dusk");
 const MANROPE_TTF: &[u8] = include_bytes!("../assets/Manrope.ttf");
@@ -118,6 +118,79 @@ fn with_glyph<R>(scale_pct: usize, z: usize, b: u8, f: impl FnOnce(&CachedGlyph)
     f(cache.slots[slot].as_ref().unwrap())
 }
 
+const ATLAS_PAGES: usize = 128;
+const ATLAS_BYTES: usize = ATLAS_PAGES * 4096;
+const ATLAS_ENTRIES: usize = 3 * 95;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GlyphEntry {
+    pub offset: u32,
+    pub x_off: i16,
+    pub y_off: i16,
+    pub width: u16,
+    pub height: u16,
+    pub advance: i16,
+    pub _pad: u16,
+}
+
+const _: () = assert!(core::mem::size_of::<GlyphEntry>() == 16);
+
+static mut ATLAS_BASE: usize = 0;
+static mut ATLAS_BUCKET: usize = usize::MAX;
+static mut ATLAS_SIZE: usize = 0;
+
+pub unsafe fn init_glyph_atlas(pool: &mut Pool) {
+    if ATLAS_BASE == 0 {
+        ATLAS_BASE = pool.alloc(ATLAS_PAGES).expect("glyph atlas OOM");
+    }
+}
+
+#[allow(dead_code)]
+pub unsafe fn export_glyph_atlas(pool: &mut Pool, scale_pct: usize) -> (*const u8, usize) {
+    if ATLAS_BASE == 0 {
+        ATLAS_BASE = pool.alloc(ATLAS_PAGES).expect("glyph atlas OOM");
+    }
+    glyph_atlas(scale_pct)
+}
+
+pub unsafe fn glyph_atlas(scale_pct: usize) -> (*const u8, usize) {
+    assert!(ATLAS_BASE != 0, "glyph atlas not initialized");
+    let bucket = scale_bucket(scale_pct);
+    if ATLAS_BUCKET != bucket {
+        let base = ATLAS_BASE as *mut u8;
+        core::ptr::write_bytes(base, 0, ATLAS_BYTES);
+        let entries = core::slice::from_raw_parts_mut(base as *mut GlyphEntry, ATLAS_ENTRIES);
+        let mut cursor = ATLAS_ENTRIES * core::mem::size_of::<GlyphEntry>();
+        for z in 0..3 {
+            for ch_idx in 0..95 {
+                let ch = (ch_idx + 32) as u8;
+                with_glyph(scale_pct, z, ch, |g| {
+                    let slot = z * 95 + ch_idx;
+                    let len = g.bitmap.len();
+                    let copy_len = len.min(ATLAS_BYTES.saturating_sub(cursor));
+                    if copy_len > 0 {
+                        core::ptr::copy_nonoverlapping(g.bitmap.as_ptr(), base.add(cursor), copy_len);
+                    }
+                    entries[slot] = GlyphEntry {
+                        offset: cursor as u32,
+                        x_off: g.x_off as i16,
+                        y_off: g.y_off as i16,
+                        width: g.width as u16,
+                        height: g.height as u16,
+                        advance: g.advance as i16,
+                        _pad: 0,
+                    };
+                    cursor += copy_len;
+                });
+            }
+        }
+        ATLAS_BUCKET = bucket;
+        ATLAS_SIZE = cursor;
+    }
+    (ATLAS_BASE as *const u8, ATLAS_SIZE)
+}
+
 fn icon_atlas(scale_pct: usize) -> (&'static [u8], usize) {
     match scale_pct {
         0..=112 => (ICON, 32),
@@ -154,7 +227,7 @@ pub struct Canvas {
 }
 
 #[inline(always)]
-fn mix(a: u32, b: u32, t: u32) -> u32 {
+pub(crate) fn mix(a: u32, b: u32, t: u32) -> u32 {
     let s = 256 - t;
     ((((a & 0xff00ff) * s + (b & 0xff00ff) * t) >> 8) & 0xff00ff)
         | ((((a & 0xff00) * s + (b & 0xff00) * t) >> 8) & 0xff00)
@@ -181,7 +254,7 @@ fn isqrt(mut n: u32) -> u32 {
 
 /// Anti-aliased coverage (0..=256) for a rounded rect of radius `r` at pixel `(u, v)`.
 #[inline]
-fn aa_cov(u: i32, v: i32, x: i32, y: i32, w: i32, h: i32, r: i32) -> u32 {
+pub(crate) fn aa_cov(u: i32, v: i32, x: i32, y: i32, w: i32, h: i32, r: i32) -> u32 {
     if w <= 0 || h <= 0 {
         return 0;
     }
@@ -983,6 +1056,92 @@ impl Canvas {
             let hw = w - r.max(2) * 2;
             if hw > 0 {
                 self.rect(hx, y + 1, hw, 1, 0, WHITE, 24);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_client_surface(
+        &mut self,
+        win_x: i32,
+        win_y: i32,
+        win_w: i32,
+        win_h: i32,
+        surf: &[u32],
+        surf_w: usize,
+        surf_h: usize,
+        bg: u32,
+    ) {
+        const TITLE_H: i32 = 48;
+        let client_h = win_h - TITLE_H;
+        if win_w <= 2 || client_h <= 1 || surf_w == 0 || surf_h == 0 {
+            return;
+        }
+        let cw = self.w as i32;
+        let ch = self.h as i32;
+        let copy_w = (win_w - 2).min(surf_w as i32 - 1);
+        let copy_h = (client_h - 1).min(surf_h as i32);
+        if copy_w <= 0 || copy_h <= 1 {
+            return;
+        }
+        let x0 = (win_x + 1).max(0);
+        let x1 = (win_x + 1 + copy_w).min(cw);
+        if x0 >= x1 {
+            return;
+        }
+        let cy0 = 1i32;
+        let cy1 = copy_h;
+        let r = 18i32.clamp(0, win_w.min(win_h) / 2);
+        let r_in = (r - 1).max(0);
+        let mid_y1 = win_y + win_h - r.max(1);
+
+        for cy in cy0..cy1 {
+            let v = win_y + TITLE_H + cy;
+            if v < 0 || v >= ch {
+                continue;
+            }
+            let src_row = &surf[cy as usize * surf_w..cy as usize * surf_w + surf_w];
+            let dst_row_off = v as usize * self.w;
+            if v < mid_y1 {
+                let sx0 = (x0 - win_x) as usize;
+                let sx1 = (x1 - win_x) as usize;
+                self.pixels[dst_row_off + x0 as usize..dst_row_off + x1 as usize]
+                    .copy_from_slice(&src_row[sx0..sx1]);
+            } else {
+                let left_end = (win_x + r).clamp(x0, x1);
+                let right_start = (win_x + win_w - r).clamp(left_end, x1);
+                for u in x0..left_end {
+                    let in_cov = aa_cov(u, v, win_x + 1, win_y + 1, win_w - 2, win_h - 2, r_in);
+                    if in_cov == 0 {
+                        continue;
+                    }
+                    let px = src_row[(u - win_x) as usize];
+                    let dst = &mut self.pixels[dst_row_off + u as usize];
+                    if in_cov == 256 {
+                        *dst = px;
+                    } else if px != bg {
+                        *dst = mix(*dst, px, in_cov);
+                    }
+                }
+                if left_end < right_start {
+                    let sx0 = (left_end - win_x) as usize;
+                    let sx1 = (right_start - win_x) as usize;
+                    self.pixels[dst_row_off + left_end as usize..dst_row_off + right_start as usize]
+                        .copy_from_slice(&src_row[sx0..sx1]);
+                }
+                for u in right_start..x1 {
+                    let in_cov = aa_cov(u, v, win_x + 1, win_y + 1, win_w - 2, win_h - 2, r_in);
+                    if in_cov == 0 {
+                        continue;
+                    }
+                    let px = src_row[(u - win_x) as usize];
+                    let dst = &mut self.pixels[dst_row_off + u as usize];
+                    if in_cov == 256 {
+                        *dst = px;
+                    } else if px != bg {
+                        *dst = mix(*dst, px, in_cov);
+                    }
+                }
             }
         }
     }

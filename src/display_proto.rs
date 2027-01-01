@@ -5,7 +5,8 @@
 
 pub const DISP_MAGIC: u32 = 0x4C55_4D41; // "LUMA"
 pub const DISP_VERSION: u16 = 1;
-pub const MAX_WIRE: usize = crate::ipc::MAX_MSG_BYTES;
+pub const MAX_WIRE: usize = 128;
+const _: () = assert!(MAX_WIRE == crate::ipc::MAX_MSG_BYTES);
 
 pub const OP_CREATE_SURFACE: u16 = 1;
 pub const OP_COMMIT_DAMAGE: u16 = 2;
@@ -13,6 +14,155 @@ pub const OP_INPUT_KEY: u16 = 3;
 pub const OP_INPUT_POINTER: u16 = 4;
 pub const OP_WIN_CONTROL: u16 = 5;
 pub const OP_CLOSE_SURFACE: u16 = 6;
+pub const OP_APP_INTENT: u16 = 7;
+
+pub const EVENT_PAINT: u8 = 0;
+pub const EVENT_KEY: u8 = 1;
+pub const EVENT_CLICK: u8 = 2;
+pub const EVENT_FAULT_PROBE: u8 = 3;
+
+pub const INTENT_WRITER_EDIT: u8 = 1;
+pub const INTENT_WRITER_UNDO: u8 = 2;
+pub const INTENT_WRITER_REDO: u8 = 3;
+pub const INTENT_WRITER_SAVE: u8 = 4;
+pub const INTENT_WRITER_SET_CURSOR: u8 = 5;
+pub const INTENT_FILE_KEY: u8 = 6;
+pub const INTENT_FILE_SELECT: u8 = 7;
+pub const INTENT_FILE_NAME_EDIT: u8 = 8;
+pub const INTENT_TERMINAL_EXEC: u8 = 9;
+pub const INTENT_TERMINAL_CMD_EDIT: u8 = 10;
+pub const INTENT_SETTINGS_ACTION: u8 = 11;
+pub const INTENT_TASK_ACTION: u8 = 12;
+pub const INTENT_SOFTWARE_ACTION: u8 = 13;
+pub const INTENT_ALERT_ACTION: u8 = 14;
+pub const INTENT_PLAYER_ACTION: u8 = 15;
+pub const INTENT_NETWORK_ACTION: u8 = 16;
+pub const INTENT_SEARCH_ACTION: u8 = 17;
+pub const INTENT_DESK_CLOSE_SELF: u8 = 18;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SnapFile {
+    pub name: [u8; 24],
+    pub data: [u8; 2048],
+    pub name_len: u8,
+    pub flags: u8, // bit 0: trash, bit 1: locked, bit 2: compressed
+    pub data_len: u16,
+    pub packed_len: u16,
+    pub _pad: u16,
+}
+
+impl SnapFile {
+    pub const fn empty() -> Self {
+        Self {
+            name: [0; 24],
+            data: [0; 2048],
+            name_len: 0,
+            flags: 0,
+            data_len: 0,
+            packed_len: 0,
+            _pad: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GuiSnapshot {
+    pub magic: u32,
+    pub version: u16,
+    pub app_id: u8,
+    pub event_kind: u8,
+    pub event_a: i32,
+    pub event_b: i32,
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: i32,
+    pub win_h: i32,
+    pub surf_w: i32,
+    pub surf_h: i32,
+    pub screen_w: i32,
+    pub screen_h: i32,
+    pub scale_pct: u16,
+    pub theme: u8,
+    pub focused: u8,
+    pub reduced: u8,
+    pub large: u8,
+    pub online: u8,
+    pub space: u8,
+    pub smp_online: u8,
+    pub store_status: u8,
+    pub packages: u8,
+    pub playing: u8,
+    pub sel: u8,
+    pub doc: u8,
+    pub dirty_doc: u8,
+    pub trash: u8,
+    pub mode: u8,
+    pub choice: u8,
+    pub ui_scale: u8,
+    pub mode_count: u8,
+    pub name_len: u8,
+    pub query_len: u8,
+    pub cmd_len: u8,
+    pub notice_count: u8,
+    pub cursor: u16,
+    pub output_len: u16,
+    pub pref_w: u16,
+    pub pref_h: u16,
+    pub ram_kib: u32,
+    pub set_scroll: i32,
+    pub calc_size: u32,
+    pub words_size: u32,
+    pub ticks: u64,
+    pub frames: u64,
+    pub packets: u64,
+    pub frame: u64,
+    pub net_attached: u8,
+    pub net_dhcp_ok: u8,
+    pub net_prefix: u8,
+    pub net_status_code: u8,
+    pub net_mac: [u8; 6],
+    pub net_ip: [u8; 4],
+    pub net_gw: [u8; 4],
+    pub net_dns: [u8; 4],
+    pub _net_pad: [u8; 2],
+    pub net_tx: u64,
+    pub net_rx: u64,
+    pub proc_runs: [u32; 2],
+    pub proc_crashes: [u32; 2],
+    pub proc_fault: [u8; 2],
+    pub _hp1: [u8; 2],
+    pub gui_runs: [u32; 11],
+    pub gui_crashes: [u32; 11],
+    pub gui_fault: [u8; 11],
+    pub _hp2: u8,
+    pub windows_desk: [u8; 11],
+    pub enabled: [u8; 11],
+    pub installed: [u8; 2],
+    pub modes: [(u16, u16); 16],
+    pub name: [u8; 24],
+    pub query: [u8; 24],
+    pub cmd: [u8; 64],
+    pub output: [u8; 512],
+    pub notices: [[u8; 64]; 6],
+    pub notice_lens: [u8; 6],
+    pub _npad: [u8; 2],
+    pub files: [SnapFile; 8],
+}
+
+const _: () = assert!(core::mem::size_of::<GuiSnapshot>() <= 32768);
+
+impl GuiSnapshot {
+    pub fn as_bytes(&self) -> &[u8] {
+        unsafe {
+            core::slice::from_raw_parts(
+                self as *const Self as *const u8,
+                core::mem::size_of::<Self>(),
+            )
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Header {
@@ -33,6 +183,7 @@ pub enum Msg {
     InputPointer { x: u16, y: u16, buttons: u8 },
     WinControl { action: u8 }, // 1=close, 2=min, 3=max/restore, 4=focus
     CloseSurface,
+    AppIntent { kind: u8, a: u32, b: u32, data_len: u8, data: [u8; 96] },
 }
 
 pub fn encode(surface_id: u32, msg: Msg, out: &mut [u8; MAX_WIRE]) -> Result<usize, &'static str> {
@@ -74,6 +225,20 @@ pub fn encode(surface_id: u32, msg: Msg, out: &mut [u8; MAX_WIRE]) -> Result<usi
             (OP_WIN_CONTROL, 1)
         }
         Msg::CloseSurface => (OP_CLOSE_SURFACE, 0),
+        Msg::AppIntent { kind, a, b, data_len, data } => {
+            let dlen = data_len as usize;
+            if kind == 0 || kind > INTENT_DESK_CLOSE_SELF || dlen > 96 {
+                return Err("bad intent");
+            }
+            out[HEADER_SIZE] = kind;
+            out[HEADER_SIZE + 1..HEADER_SIZE + 5].copy_from_slice(&a.to_le_bytes());
+            out[HEADER_SIZE + 5..HEADER_SIZE + 9].copy_from_slice(&b.to_le_bytes());
+            out[HEADER_SIZE + 9] = data_len;
+            if dlen > 0 {
+                out[HEADER_SIZE + 10..HEADER_SIZE + 10 + dlen].copy_from_slice(&data[..dlen]);
+            }
+            (OP_APP_INTENT, 10 + dlen)
+        }
     };
     out[0..4].copy_from_slice(&DISP_MAGIC.to_le_bytes());
     out[4..6].copy_from_slice(&DISP_VERSION.to_le_bytes());
@@ -131,6 +296,20 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, Msg), &'static str> {
             Msg::WinControl { action: p[0] }
         }
         OP_CLOSE_SURFACE if plen == 0 => Msg::CloseSurface,
+        OP_APP_INTENT if (10..=106).contains(&plen) => {
+            let kind = p[0];
+            let a = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+            let b = u32::from_le_bytes([p[5], p[6], p[7], p[8]]);
+            let data_len = p[9];
+            if kind == 0 || kind > INTENT_DESK_CLOSE_SELF || data_len as usize != plen - 10 {
+                return Err("bad intent");
+            }
+            let mut data = [0u8; 96];
+            if data_len > 0 {
+                data[..data_len as usize].copy_from_slice(&p[10..10 + data_len as usize]);
+            }
+            Msg::AppIntent { kind, a, b, data_len, data }
+        }
         _ => return Err("bad op"),
     };
     Ok((surface_id, msg))
@@ -159,5 +338,31 @@ pub unsafe fn tests() {
     let n = encode(1, Msg::CloseSurface, &mut wire).unwrap();
     wire[0] ^= 0xff;
     assert!(decode(&wire[..n]) == Err("bad header"));
+
+    let mut intent_data = [0u8; 96];
+    intent_data[..4].copy_from_slice(b"test");
+    let intent = Msg::AppIntent {
+        kind: INTENT_TERMINAL_EXEC,
+        a: 1,
+        b: 2,
+        data_len: 4,
+        data: intent_data,
+    };
+    let n = encode(42, intent, &mut wire).unwrap();
+    let (sid, dec) = decode(&wire[..n]).unwrap();
+    assert!(sid == 42 && dec == intent);
+    assert!(
+        encode(
+            1,
+            Msg::AppIntent {
+                kind: 0,
+                a: 0,
+                b: 0,
+                data_len: 0,
+                data: [0; 96]
+            },
+            &mut wire
+        ) == Err("bad intent")
+    );
     crate::hal::log("DISP_PROTO_OK\n");
 }

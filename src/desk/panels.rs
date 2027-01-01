@@ -4,7 +4,6 @@ const INK: u32 = 0x172038;
 const MUTED: u32 = 0x586684;
 const BLUE: u32 = 0x3b66e8;
 const PALE: u32 = 0xe9eef9;
-const MODES: [&str; 3] = ["Daylight", "Night", "Lagoon"];
 pub(super) struct Inbox {
     entries: [Text<64>; 6],
     len: usize,
@@ -16,6 +15,16 @@ impl Inbox {
             len: 0,
         }
     }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn entry(&self, i: usize) -> &str {
+        if i < self.len {
+            self.entries[i].str()
+        } else {
+            ""
+        }
+    }
     pub fn set(&mut self, msg: &str) {
         self.entries.rotate_right(1);
         self.entries[0].set(msg);
@@ -25,25 +34,6 @@ impl Inbox {
         if i < self.len {
             self.entries[i..self.len].rotate_left(1);
             self.len -= 1
-        }
-    }
-    pub fn paint(&self, g: &mut Canvas, x: i32, y: i32, w: i32, h: i32, c: u32, sub: u32) {
-        let label = if self.len == 0 {
-            "No notifications"
-        } else {
-            "Click to dismiss   /   Space clears all"
-        };
-        g.text(x + 24, y + TITLE_H + 14, label, 0, sub);
-        for i in 0..self.len {
-            let v = y + 98 + i as i32 * 56;
-            if v + 48 > y + h - 14 {
-                break;
-            }
-            ui::card(g, x + 18, v, w - 36, 48, 12, BLUE, 26, BLUE, 52);
-            g.rect(x + 34, v + 20, 8, 8, 4, BLUE, 256);
-            let s = self.entries[i].str();
-            let max_chars = ((w - 96) / 7).max(20) as usize;
-            g.text(x + 52, v + 14, &s[..s.len().min(max_chars)], 0, c);
         }
     }
     pub fn clear(&mut self) {
@@ -134,7 +124,7 @@ impl Desk {
         let alerts_w = Canvas::text_width_scaled(alerts_lbl, 0, sc);
         rx -= alerts_w + self.sc(14);
         g.text(rx, (bar_h - self.sc(18)) / 2, alerts_lbl, 0, WHITE);
-        if self.notice.len != 0 {
+        if self.notice.len() != 0 {
             g.rect(rx + alerts_w + 4, (bar_h - self.sc(12)) / 2, 7, 7, 3, 0x62e6c8, 256);
         }
         rx -= self.sc(20);
@@ -212,19 +202,23 @@ impl Desk {
             2 => match j {
                 0..=2 => {
                     self.vol.theme = j;
+                    crate::process::invalidate_all_gui();
                     log("PALETTE\n")
                 }
                 3 => {
                     self.vol.reduced = !self.vol.reduced;
                     self.anim = 0;
+                    crate::process::invalidate_all_gui();
                     log("MOTION\n")
                 }
                 4 => {
                     self.vol.large = !self.vol.large;
+                    crate::process::invalidate_all_gui();
                     log("POINTER\n")
                 }
                 5 => {
                     self.vol.online = !self.vol.online;
+                    crate::process::invalidate_all_gui();
                     log("LOOPBACK\n")
                 }
                 6..=8 => {
@@ -461,210 +455,6 @@ impl Desk {
                 let tx = a + col_w - Canvas::text_width_scaled(tag, 0, sc) - 14;
                 g.text(tx, b + (58 - self.sc(18)) / 2, tag, 0, sub);
             }
-        }
-    }
-    pub(super) fn settings(
-        &self,
-        g: &mut Canvas,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        c: u32,
-        sub: u32,
-        accent: u32,
-    ) {
-        let dark = self.vol.theme == 1;
-        let card = if dark { 0x1f2842 } else { 0xedf1fa };
-        let top = y + TITLE_H;
-        let bot = y + h - 12;
-        let rows = self.settings_rows();
-        let scroll = self.set_scroll.min(self.settings_scroll_max());
-        let oy = y - scroll;
-        let s = |v: i32| self.sc(v);
-        let visible = |vy: i32, vh: i32| vy >= top && vy + vh <= bot;
-
-        if visible(oy + TITLE_H + 14, s(24)) {
-            g.text(x + 24, oy + TITLE_H + 14, "Appearance", 2, c);
-        }
-        let card_w = (w - 64) / 3;
-        if visible(oy + rows.appearance, s(92)) {
-            for (i, label) in MODES.iter().enumerate() {
-                let a = x + 20 + (card_w + 12) * i as i32;
-                let v = oy + rows.appearance;
-                let active = self.vol.theme == i;
-                g.border_rect(
-                    a,
-                    v,
-                    card_w,
-                    s(92),
-                    14,
-                    if active { accent } else { card },
-                    if active { 34 } else { 256 },
-                    if active { accent } else { sub },
-                    if active { 140 } else { 30 },
-                );
-                g.rect(
-                    a + 14,
-                    v + 16,
-                    card_w - 28,
-                    s(32),
-                    8,
-                    [0x4c6ef5, 0x28294a, 0x2a8c8f][i],
-                    256,
-                );
-                g.text(
-                    a + 14,
-                    v + s(58),
-                    fmt(format_args!("{}   {}", i + 1, label)).str(),
-                    0,
-                    c,
-                );
-                if active {
-                    g.text(a + card_w - s(62), v + s(58), "Active", 0, accent);
-                }
-            }
-        }
-        let ay = oy + rows.access;
-        if visible(ay, s(22)) {
-            g.text(x + 24, ay, "Accessibility", 1, c);
-        }
-        for (j, (label, on)) in [
-            ("4    Reduce motion", self.vol.reduced),
-            ("5    Large pointer", self.vol.large),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let v = oy + rows.toggles[j] + 4;
-            if visible(v - 4, s(32)) {
-                ui::card(g, x + 20, v - 4, w - 40, s(32), 9, card, 200, sub, 24);
-                g.text(x + 32, v + s(2), label, 0, c);
-                let tx = x + w - s(76);
-                ui::toggle(g, tx, v, s(44), s(22), *on, BLUE);
-            }
-        }
-        let sy = oy + rows.services;
-        if visible(sy, 2) {
-            ui::divider(g, x + 24, sy, w - 48, sub, 48);
-        }
-        if visible(sy + s(10), s(22)) {
-            g.text(x + 24, sy + s(10), "System services", 1, c);
-        }
-        let val_x = x + s(240).min(w / 2);
-        for (j, (label, value)) in [
-            ("Storage", self.store.status()),
-            (
-                "Network",
-                if self.vol.online {
-                    "Loopback only"
-                } else {
-                    "Offline"
-                },
-            ),
-            ("Default browser", "Unsupported"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let v = sy + s(40) + j as i32 * s(30);
-            if visible(v, s(22)) {
-                g.text(x + 26, v, label, 0, sub);
-                g.text(val_x, v, value, 0, c);
-            }
-        }
-        let dy = oy + rows.display;
-        if visible(dy, 2) {
-            ui::divider(g, x + 24, dy, w - 48, sub, 48);
-        }
-        if visible(dy + s(10), s(24)) {
-            g.text(
-                x + 24,
-                dy + s(10),
-                fmt(format_args!(
-                    "Display   {}x{}   (Scale {}%)",
-                    self.w,
-                    self.h,
-                    self.effective_scale()
-                ))
-                .str(),
-                1,
-                c,
-            );
-        }
-        let bh = rows.height;
-        let r1 = oy + rows.scale;
-        if visible(r1, bh) {
-            let labels = ["Auto", "100%", "125%", "150%", "200%"];
-            let step = (w - 40) / 5;
-            for (k, label) in labels.iter().enumerate() {
-                let bx = x + 20 + step * k as i32;
-                let picked = self.vol.ui_scale as usize == k;
-                ui::button(
-                    g,
-                    bx,
-                    r1,
-                    step - 6,
-                    bh,
-                    8,
-                    label,
-                    if picked { BLUE } else { card },
-                    256,
-                    if picked { WHITE } else { c },
-                    if picked { 0x8fb4ff } else { sub },
-                    if picked { 130 } else { 30 },
-                );
-            }
-        }
-        let r2 = oy + rows.resolution;
-        if visible(r2, bh) {
-            let count = self.mode_count.min(4) + 1;
-            let step = (w - 40) / count as i32;
-            for k in 0..count {
-                let bx = x + 20 + step * k as i32;
-                let (mw, mh) = if k == 0 { (0, 0) } else { self.modes[k - 1] };
-                let picked = self.vol.pref_w == mw && self.vol.pref_h == mh;
-                let txt = if k == 0 {
-                    fmt(format_args!("Auto"))
-                } else {
-                    fmt(format_args!("{}x{}", mw, mh))
-                };
-                ui::button(
-                    g,
-                    bx,
-                    r2,
-                    step - 6,
-                    bh,
-                    8,
-                    txt.str(),
-                    if picked { BLUE } else { card },
-                    256,
-                    if picked { WHITE } else { c },
-                    if picked { 0x8fb4ff } else { sub },
-                    if picked { 130 } else { 30 },
-                );
-            }
-        }
-        let note_y = oy + rows.note;
-        if visible(note_y, s(22)) {
-            g.text(
-                x + 24,
-                note_y,
-                "Saved resolution applies on restart (UEFI GOP). Up/Down scrolls.",
-                0,
-                sub,
-            );
-        }
-        // Subtle scrollbar indicator when Settings content exceeds window body height.
-        let content_h = rows.end - TITLE_H;
-        let view_h = (bot - top).max(1);
-        if content_h > view_h {
-            let track_h = view_h - 16;
-            let thumb_h = (track_h * view_h / content_h).max(28);
-            let max_s = (content_h - view_h).max(1);
-            let thumb_y = top + 8 + (track_h - thumb_h) * scroll / max_s;
-            g.rect(x + w - 10, top + 8, 4, track_h, 2, sub, 30);
-            g.rect(x + w - 10, thumb_y, 4, thumb_h, 2, accent, 165);
         }
     }
 }

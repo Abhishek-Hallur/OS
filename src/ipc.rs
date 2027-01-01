@@ -4,8 +4,8 @@
 //! peer-close reporting. No heap allocation is used.
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
-pub const MAX_CHANNELS: usize = 8;
-pub const QUEUE_CAP: usize = 4;
+pub const MAX_CHANNELS: usize = 16;
+pub const QUEUE_CAP: usize = 8;
 pub const MAX_MSG_BYTES: usize = 128;
 pub const MAX_WAIT_TICKS: usize = 50;
 

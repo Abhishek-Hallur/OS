@@ -12,8 +12,9 @@ use core::{
 };
 
 pub const PAGES: usize = 16;
-pub const MAX_TASKS: usize = 4;
+pub const MAX_TASKS: usize = 16;
 pub const MAX_HANDLES: usize = 16;
+pub const GUI_SNAP_MAX: usize = 32768;
 pub const ERR_BUSY: isize = -16;
 const START: usize = 0x1_0012_0000;
 const NX: u64 = 1 << 63;
@@ -64,6 +65,7 @@ pub struct TaskContext {
     pub owned: u16,
     pub snap: [u8; 2048],
     pub use_snap: bool,
+    pub use_gui_snap: bool,
     handles: [HandleEntry; MAX_HANDLES],
 }
 
@@ -78,6 +80,7 @@ impl TaskContext {
             owned: 0,
             snap: [0; 2048],
             use_snap: false,
+            use_gui_snap: false,
             handles: [HandleEntry::empty(); MAX_HANDLES],
         }
     }
@@ -90,6 +93,7 @@ impl TaskContext {
         self.len = len;
         self.owned = 0;
         self.use_snap = false;
+        self.use_gui_snap = false;
         for h in &mut self.handles {
             h.kind = HandleKind::Empty;
             h.rights = 0;
@@ -373,6 +377,7 @@ impl TaskContext {
 }
 
 static mut TASKS: [TaskContext; MAX_TASKS] = [const { TaskContext::empty() }; MAX_TASKS];
+static mut GUI_SNAP: [u8; GUI_SNAP_MAX] = [0; GUI_SNAP_MAX];
 static CPU_TASK: [AtomicUsize; crate::process::MAX_CPUS] =
     [const { AtomicUsize::new(usize::MAX) }; crate::process::MAX_CPUS];
 
@@ -419,6 +424,43 @@ pub unsafe fn begin_writer(
     Ok(())
 }
 
+pub unsafe fn begin_gui(
+    slot: usize,
+    pt: usize,
+    io: usize,
+    heap: usize,
+    snap: &[u8],
+) -> Result<(u8, usize), isize> {
+    if snap.len() > GUI_SNAP_MAX {
+        return Err(ERR_INVALID);
+    }
+    acquire_slot(slot)?;
+    let ch = match ipc::create() {
+        Ok(ch) => ch,
+        Err(e) => {
+            release_slot(slot);
+            return Err(e);
+        }
+    };
+    let c = &mut (&mut *(&raw mut TASKS))[slot];
+    c.reset(pt, io, heap, snap.len());
+    let dst = &mut *(&raw mut GUI_SNAP);
+    if !snap.is_empty() {
+        dst[..snap.len()].copy_from_slice(snap);
+    }
+    c.use_gui_snap = true;
+    let Ok(app_handle) = c.install_ipc(ch, 1, RIGHT_IPC_DEFAULT) else {
+        ipc::close_endpoint(ch, 0);
+        ipc::close_endpoint(ch, 1);
+        dst[..snap.len()].fill(0);
+        c.use_gui_snap = false;
+        c.active = false;
+        release_slot(slot);
+        return Err(ERR_NO_MEM);
+    };
+    Ok((ch, app_handle))
+}
+
 pub unsafe fn finish(slot: usize) {
     let c = &mut (&mut *(&raw mut TASKS))[slot];
     if c.active {
@@ -428,6 +470,11 @@ pub unsafe fn finish(slot: usize) {
                 ((c.pt as *mut u64).add(288 + i)).write(0);
                 core::ptr::write_bytes((c.heap + i * 4096) as *mut u8, 0, 4096);
             }
+        }
+        if c.use_gui_snap {
+            let n = c.len.min(GUI_SNAP_MAX);
+            (&mut *(&raw mut GUI_SNAP))[..n].fill(0);
+            c.use_gui_snap = false;
         }
         c.owned = 0;
         c.active = false;
@@ -463,7 +510,9 @@ unsafe extern "C" fn dispatch_service(op: usize, a: usize, b: usize, d: usize) -
             }
             let n = c.len.saturating_sub(b).min(d);
             if n != 0 {
-                let src = if c.use_snap {
+                let src = if c.use_gui_snap {
+                    (&*(&raw const GUI_SNAP))[b..].as_ptr()
+                } else if c.use_snap {
                     c.snap[b..].as_ptr()
                 } else {
                     (c.io + 4 + b) as *const u8

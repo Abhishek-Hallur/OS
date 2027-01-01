@@ -50,7 +50,7 @@ sysroot_abs = str(sysroot.resolve())
 apps_env = os.environ.copy()
 apps_env['CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS'] = f'--sysroot {sysroot_abs}'
 apps_env['CARGO_TARGET_X86_64_UNKNOWN_UEFI_LINKER'] = lld_path
-for name in ['calc', 'words', 'writer'] + (['probe'] if 'isolation' in sys.argv else []):
+for name in ['calc', 'words', 'writer', 'gui_apps'] + (['probe'] if 'isolation' in sys.argv else []):
     sp.run([
         'cargo', 'rustc', '--locked',
         '--manifest-path', 'apps/Cargo.toml',
@@ -69,6 +69,20 @@ for name in ['calc', 'words', 'writer'] + (['probe'] if 'isolation' in sys.argv 
 
 assert (out / 'calc.exe').stat().st_size <= 3072, 'calc.exe exceeds 3072 bytes'
 assert (out / 'words.exe').stat().st_size <= 3072, 'words.exe exceeds 3072 bytes'
+
+# Verify gui_apps.exe has zero writable sections and <= 93 section pages (ARENA[3] = 144 pages).
+gui_bin = (out / 'gui_apps.exe').read_bytes()
+pe_off = unpack('<I', gui_bin[60:64])[0]
+n_sec = unpack('<H', gui_bin[pe_off + 6:pe_off + 8])[0]
+opt_sz = unpack('<H', gui_bin[pe_off + 20:pe_off + 22])[0]
+sec_off = pe_off + 24 + opt_sz
+sec_pages = 0
+for si in range(n_sec):
+    sh = gui_bin[sec_off + si * 40:sec_off + (si + 1) * 40]
+    vsz, vaddr, rsz, rptr, flags = unpack('<IIIII', sh[8:20] + sh[20:24] + sh[36:40])
+    assert (flags & 0x80000000) == 0, f'gui_apps.exe has writable section flags={flags:#x}'
+    sec_pages += (vsz + 4095) // 4096
+assert sec_pages <= 93, f'gui_apps.exe too large: {sec_pages} pages'
 
 if 'isolation' in sys.argv:
     elf_env = os.environ.copy()

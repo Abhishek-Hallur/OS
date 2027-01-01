@@ -19,6 +19,10 @@ path = "writer.rs"
 name = "probe"
 path = "probe.rs"
 
+[[bin]]
+name = "gui_apps"
+path = "gui_apps/main.rs"
+
 [profile.release]
 opt-level = "s"
 panic = "abort"

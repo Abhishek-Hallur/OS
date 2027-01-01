@@ -11,14 +11,17 @@ const NX: u64 = 1 << 63;
 const CALC: &[u8] = include_bytes!("../out/calc.exe");
 const WORDS: &[u8] = include_bytes!("../out/words.exe");
 const WRITER: &[u8] = include_bytes!("../out/writer.exe");
+const GUI_APPS: &[u8] = include_bytes!("../out/gui_apps.exe");
 #[derive(Clone, Copy)]
 struct Process {
     root: usize,
     heap: usize,
     entry: usize,
     io: usize,
+    surf_pts: [usize; 4],
+    atlas_pt: usize,
 }
-static mut APPS: [Option<Process>; 3] = [None; 3];
+static mut APPS: [Option<Process>; 4] = [None; 4];
 pub const MAX_CPUS: usize = 2;
 
 #[repr(C, align(64))]
@@ -131,24 +134,38 @@ unsafe fn load(pool: &mut Pool, image: &[u8]) -> Option<Process> {
         return None;
     }
     let io = pool.alloc(10)?;
-    // Only calc and writer consume directly mapped read-only argument bytes.
-    if image == CALC || image == WRITER {
+    // calc, writer, and gui_apps consume directly mapped read-only argument bytes.
+    if image == CALC || image == WRITER || image == GUI_APPS {
         map(pt, 256, io as u64 | 5 | NX);
     }
     map(pt, 257, (io + 4096) as u64 | 7 | NX);
     for i in 0..8 {
         map(pt, 504 + i, (io + 8192 + i * 4096) as u64 | 7 | NX)
     }
+    let mut surf_pts = [0usize; 4];
+    let mut atlas_pt = 0usize;
+    if image == GUI_APPS {
+        for (k, slot) in surf_pts.iter_mut().enumerate() {
+            let p = pool.alloc(1)?;
+            map(pd, 1 + k, p as u64 | 7);
+            *slot = p;
+        }
+        let apt = pool.alloc(1)?;
+        map(pd, 5, apt as u64 | 7);
+        atlas_pt = apt;
+    }
     Some(Process {
         heap: pool.alloc(crate::services::PAGES)?,
         root,
         entry: BASE + entry,
         io,
+        surf_pts,
+        atlas_pt,
     })
 }
 pub const BINARIES: [&[u8]; 2] = [CALC, WORDS];
 pub const NAMES: [&str; 2] = ["calc", "wc"];
-static mut ARENA: [usize; 3] = [0; 3];
+static mut ARENA: [usize; 4] = [0; 4];
 pub unsafe fn init(pool: &mut Pool) {
     crate::elf::capture_kernel_cr3();
     for i in 0..2 {
@@ -162,6 +179,12 @@ pub unsafe fn init(pool: &mut Pool) {
     let mut pages = Pool::reserved(ARENA[2], 36);
     APPS[2] = load(&mut pages, WRITER);
     assert!(APPS[2].is_some());
+    // Load built-in 11 GUI apps binary into isolated ring-3 slot 3.
+    ARENA[3] = pool.alloc(144).unwrap();
+    crate::elf::register_kernel_range(ARENA[3], 144 * 4096);
+    let mut gui_pages = Pool::reserved(ARENA[3], 144);
+    APPS[3] = load(&mut gui_pages, GUI_APPS);
+    assert!(APPS[3].is_some());
     log("PE_LOADED\n");
 }
 // Calls are serialized in the desktop thread. No process can be active here.
@@ -188,6 +211,7 @@ pub fn set(i: usize, installed: bool) -> bool {
 }
 extern "C" {
     fn enter_user(root: usize, ip: usize, stack: usize, slot: usize) -> usize;
+    fn enter_gui_user(root: usize, ip: usize, stack: usize, slot: usize) -> usize;
     #[allow(dead_code)]
     fn enter_elf_raw(root: usize, ip: usize, stack: usize, slot: usize) -> usize;
     pub fn user_exit();
@@ -205,6 +229,11 @@ static mut HEALTH: [AppHealth; 3] = [AppHealth {
     crashes: 0,
     last_fault: 0,
 }; 3];
+static mut GUI_HEALTH: [AppHealth; 11] = [AppHealth {
+    runs: 0,
+    crashes: 0,
+    last_fault: 0,
+}; 11];
 
 pub fn health(id: usize) -> (u32, u32, u8) {
     if id >= 3 {
@@ -213,6 +242,475 @@ pub fn health(id: usize) -> (u32, u32, u8) {
     unsafe {
         let h = HEALTH[id];
         (h.runs, h.crashes, h.last_fault)
+    }
+}
+
+pub fn gui_health(id: usize) -> (u32, u32, u8) {
+    if id >= 11 {
+        return (0, 0, 0);
+    }
+    unsafe {
+        let h = GUI_HEALTH[id];
+        (h.runs, h.crashes, h.last_fault)
+    }
+}
+
+const MAX_SURF_SLOTS: usize = 4;
+const MAX_SURF_VA_PAGES: usize = 2048;
+const SMALL_SURF_PAGES: usize = 1800;
+const LARGE_SURF_PAGES: usize = 3600;
+
+#[derive(Clone, Copy)]
+struct SurfaceSlot {
+    used: bool,
+    app_id: u8,
+    w: u16,
+    h: u16,
+    dirty: bool,
+    last_used: u64,
+    start_page: usize,
+    page_count: usize,
+}
+
+impl SurfaceSlot {
+    const fn empty() -> Self {
+        Self {
+            used: false,
+            app_id: 0,
+            w: 0,
+            h: 0,
+            dirty: true,
+            last_used: 0,
+            start_page: 0,
+            page_count: 0,
+        }
+    }
+}
+
+struct SurfacePool {
+    base: usize,
+    cap_pages: usize,
+    clock: u64,
+    slots: [SurfaceSlot; MAX_SURF_SLOTS],
+}
+
+impl SurfacePool {
+    const fn empty() -> Self {
+        Self {
+            base: 0,
+            cap_pages: 0,
+            clock: 0,
+            slots: [SurfaceSlot::empty(); MAX_SURF_SLOTS],
+        }
+    }
+
+    fn next_clock(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn clamp_dims(&self, req_w: i32, req_h: i32) -> (i32, i32) {
+        let max_pages = self.cap_pages.min(MAX_SURF_VA_PAGES).max(1);
+        let max_pixels = (max_pages * 1024) as i32;
+        let w = req_w.clamp(1, max_pixels);
+        let max_h = (max_pixels / w).max(1);
+        let h = req_h.clamp(1, max_h);
+        (w, h)
+    }
+
+    unsafe fn free_slot(&mut self, idx: usize) {
+        let s = &mut self.slots[idx];
+        if s.used && s.page_count > 0 && self.base != 0 {
+            core::ptr::write_bytes(
+                (self.base + s.start_page * 4096) as *mut u8,
+                0,
+                s.page_count * 4096,
+            );
+        }
+        *s = SurfaceSlot::empty();
+    }
+
+    unsafe fn evict_lru(&mut self) -> bool {
+        let mut best: Option<(usize, u64)> = None;
+        for (idx, s) in self.slots.iter().enumerate() {
+            if s.used && best.map_or(true, |(_, t)| s.last_used < t) {
+                best = Some((idx, s.last_used));
+            }
+        }
+        if let Some((idx, _)) = best {
+            self.free_slot(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn find_gap(&self, needed: usize) -> Option<usize> {
+        let mut runs = [(0usize, 0usize); MAX_SURF_SLOTS];
+        let mut n = 0usize;
+        for s in &self.slots {
+            if s.used && s.page_count > 0 {
+                runs[n] = (s.start_page, s.start_page + s.page_count);
+                n += 1;
+            }
+        }
+        for i in 0..n {
+            for j in i + 1..n {
+                if runs[j].0 < runs[i].0 {
+                    runs.swap(i, j);
+                }
+            }
+        }
+        let mut pos = 0usize;
+        for &(start, end) in &runs[..n] {
+            if start.saturating_sub(pos) >= needed {
+                return Some(pos);
+            }
+            pos = pos.max(end);
+        }
+        if self.cap_pages.saturating_sub(pos) >= needed {
+            Some(pos)
+        } else {
+            None
+        }
+    }
+
+    unsafe fn alloc_slot(&mut self, app_id: u8, w: i32, h: i32) -> Option<usize> {
+        if self.base == 0 || self.cap_pages == 0 {
+            return None;
+        }
+        let needed = (w as usize * h as usize * 4).div_ceil(4096);
+        if needed == 0 || needed > self.cap_pages.min(MAX_SURF_VA_PAGES) {
+            return None;
+        }
+        // Reuse existing slot for the same app if big enough; otherwise free it.
+        if let Some(existing) = self.slots.iter().position(|s| s.used && s.app_id == app_id) {
+            if self.slots[existing].page_count >= needed {
+                let ts = self.next_clock();
+                let s = &mut self.slots[existing];
+                s.w = w as u16;
+                s.h = h as u16;
+                s.dirty = true;
+                s.last_used = ts;
+                core::ptr::write_bytes(
+                    (self.base + s.start_page * 4096) as *mut u8,
+                    0,
+                    needed * 4096,
+                );
+                return Some(existing);
+            }
+            self.free_slot(existing);
+        }
+
+        let start_page = loop {
+            if let Some(pos) = self.find_gap(needed) {
+                break pos;
+            }
+            if !self.evict_lru() {
+                return None;
+            }
+        };
+
+        let slot_idx = match self.slots.iter().position(|s| !s.used) {
+            Some(idx) => idx,
+            None => {
+                if !self.evict_lru() {
+                    return None;
+                }
+                self.slots.iter().position(|s| !s.used)?
+            }
+        };
+
+        let ts = self.next_clock();
+        core::ptr::write_bytes(
+            (self.base + start_page * 4096) as *mut u8,
+            0,
+            needed * 4096,
+        );
+        self.slots[slot_idx] = SurfaceSlot {
+            used: true,
+            app_id,
+            w: w as u16,
+            h: h as u16,
+            dirty: true,
+            last_used: ts,
+            start_page,
+            page_count: needed,
+        };
+        Some(slot_idx)
+    }
+}
+
+static mut SURF_POOL: SurfacePool = SurfacePool::empty();
+
+pub unsafe fn init_surface_pool(pool: &mut Pool, ram_pages: usize) {
+    let cap = if ram_pages < 32768 {
+        SMALL_SURF_PAGES
+    } else {
+        LARGE_SURF_PAGES
+    };
+    let base = pool.alloc(cap).expect("surface pool OOM");
+    let sp = &mut *(&raw mut SURF_POOL);
+    sp.base = base;
+    sp.cap_pages = cap;
+    sp.clock = 0;
+    sp.slots = [SurfaceSlot::empty(); MAX_SURF_SLOTS];
+}
+
+pub fn clamp_gui_surface(req_w: i32, req_h: i32) -> (i32, i32) {
+    unsafe { (&*(&raw const SURF_POOL)).clamp_dims(req_w, req_h) }
+}
+
+pub fn invalidate_gui(app_id: usize) {
+    if app_id >= 11 {
+        return;
+    }
+    unsafe {
+        for s in &mut (&mut *(&raw mut SURF_POOL)).slots {
+            if s.used && s.app_id as usize == app_id {
+                s.dirty = true;
+            }
+        }
+    }
+}
+
+pub fn invalidate_all_gui() {
+    unsafe {
+        for s in &mut (&mut *(&raw mut SURF_POOL)).slots {
+            if s.used {
+                s.dirty = true;
+            }
+        }
+    }
+}
+
+pub fn cached_gui_surface<'a>(app_id: usize, req_w: i32, req_h: i32) -> Option<(&'a [u32], usize, usize)> {
+    if app_id >= 11 {
+        return None;
+    }
+    unsafe {
+        let sp = &mut *(&raw mut SURF_POOL);
+        let (cw, ch) = sp.clamp_dims(req_w, req_h);
+        let idx = sp
+            .slots
+            .iter()
+            .position(|s| s.used && !s.dirty && s.app_id as usize == app_id && s.w == cw as u16 && s.h == ch as u16)?;
+        let ts = sp.next_clock();
+        sp.slots[idx].last_used = ts;
+        let s = sp.slots[idx];
+        let ptr = (sp.base + s.start_page * 4096) as *const u32;
+        Some((core::slice::from_raw_parts(ptr, s.w as usize * s.h as usize), s.w as usize, s.h as usize))
+    }
+}
+
+pub fn surface_pixels<'a>(slot_idx: usize) -> Option<(&'a [u32], usize, usize)> {
+    if slot_idx >= MAX_SURF_SLOTS {
+        return None;
+    }
+    unsafe {
+        let sp = &*(&raw const SURF_POOL);
+        let s = sp.slots[slot_idx];
+        if !s.used || s.dirty {
+            return None;
+        }
+        let ptr = (sp.base + s.start_page * 4096) as *const u32;
+        Some((core::slice::from_raw_parts(ptr, s.w as usize * s.h as usize), s.w as usize, s.h as usize))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct GuiIntent {
+    pub kind: u8,
+    pub a: u32,
+    pub b: u32,
+    pub data_len: u8,
+    pub data: [u8; 96],
+}
+
+impl GuiIntent {
+    const fn empty() -> Self {
+        Self {
+            kind: 0,
+            a: 0,
+            b: 0,
+            data_len: 0,
+            data: [0; 96],
+        }
+    }
+}
+
+pub struct GuiOutcome {
+    pub surface_slot: Option<usize>,
+    pub intent_count: usize,
+    pub intents: [GuiIntent; 8],
+}
+
+pub fn run_gui(
+    app_id: usize,
+    snap: &mut crate::display_proto::GuiSnapshot,
+) -> Result<GuiOutcome, u8> {
+    use crate::display_proto::{decode, Msg, EVENT_PAINT};
+    if app_id >= 11 {
+        return Err(1);
+    }
+    let Some(p) = (unsafe { APPS[3] }) else {
+        return Err(1);
+    };
+    unsafe {
+        let sp = &mut *(&raw mut SURF_POOL);
+        let mut slot_idx: Option<usize> = None;
+        let (sw, sh) = clamp_gui_surface(snap.win_w, (snap.win_h - 48).max(1));
+        if snap.event_kind == EVENT_PAINT {
+            snap.surf_w = sw;
+            snap.surf_h = sh;
+            let Some(idx) = sp.alloc_slot(app_id as u8, sw, sh) else {
+                return Err(1);
+            };
+            let s = sp.slots[idx];
+            let phys_base = sp.base + s.start_page * 4096;
+            let needed = (sw as usize * sh as usize * 4).div_ceil(4096);
+            for k in 0..4 {
+                core::ptr::write_bytes(p.surf_pts[k] as *mut u8, 0, 4096);
+            }
+            for page in 0..needed {
+                let pt_idx = page / 512;
+                let entry_idx = page % 512;
+                map(
+                    p.surf_pts[pt_idx],
+                    entry_idx,
+                    (phys_base + page * 4096) as u64 | 7 | NX,
+                );
+            }
+            let (atlas_ptr, _) = crate::gfx::glyph_atlas(snap.scale_pct as usize);
+            core::ptr::write_bytes(p.atlas_pt as *mut u8, 0, 4096);
+            for page in 0..128 {
+                map(
+                    p.atlas_pt,
+                    page,
+                    (atlas_ptr as usize + page * 4096) as u64 | 5 | NX,
+                );
+            }
+            slot_idx = Some(idx);
+        } else {
+            for k in 0..4 {
+                core::ptr::write_bytes(p.surf_pts[k] as *mut u8, 0, 4096);
+            }
+            core::ptr::write_bytes(p.atlas_pt as *mut u8, 0, 4096);
+        }
+
+        let buf = core::slice::from_raw_parts_mut(p.io as *mut u8, 40960);
+        buf.fill(0);
+        let Ok((ch, app_handle)) = crate::services::begin_gui(
+            3,
+            p.root + 3 * 4096,
+            p.io,
+            p.heap,
+            snap.as_bytes(),
+        ) else {
+            if let Some(idx) = slot_idx {
+                sp.free_slot(idx);
+            }
+            for k in 0..4 {
+                core::ptr::write_bytes(p.surf_pts[k] as *mut u8, 0, 4096);
+            }
+            core::ptr::write_bytes(p.atlas_pt as *mut u8, 0, 4096);
+            return Err(1);
+        };
+        buf[0..4].copy_from_slice(&8u32.to_le_bytes());
+        buf[4..8].copy_from_slice(&(app_handle as u32).to_le_bytes());
+        buf[8..12].copy_from_slice(&(app_id as u32 + 1).to_le_bytes());
+
+        GUI_HEALTH[app_id].runs = GUI_HEALTH[app_id].runs.saturating_add(1);
+        let n = enter_gui_user(p.root, p.entry, BASE + 0x200000 - 40, 3);
+        crate::services::finish(3);
+        buf.fill(0);
+        for k in 0..4 {
+            core::ptr::write_bytes(p.surf_pts[k] as *mut u8, 0, 4096);
+        }
+        core::ptr::write_bytes(p.atlas_pt as *mut u8, 0, 4096);
+
+        let code = n as isize;
+        if code != 0 {
+            let mut tmp = [0u8; crate::ipc::MAX_MSG_BYTES];
+            while crate::ipc::recv(ch, 0, &mut tmp, 0).is_ok() {}
+            crate::ipc::close_endpoint(ch, 0);
+            if let Some(idx) = slot_idx {
+                sp.free_slot(idx);
+            }
+            let fault = match code {
+                -2 => 2,
+                -3 => 3,
+                -4 => 4,
+                -5 => 5,
+                _ => 1,
+            };
+            GUI_HEALTH[app_id].crashes = GUI_HEALTH[app_id].crashes.saturating_add(1);
+            GUI_HEALTH[app_id].last_fault = fault;
+            log("GUI_STOP\n");
+            return Err(fault);
+        }
+
+        let mut outcome = GuiOutcome {
+            surface_slot: None,
+            intent_count: 0,
+            intents: [GuiIntent::empty(); 8],
+        };
+        let mut saw_create = false;
+        let mut saw_commit = false;
+        let mut wire = [0u8; crate::ipc::MAX_MSG_BYTES];
+        let mut proto_err = false;
+        while let Ok((len, _)) = crate::ipc::recv(ch, 0, &mut wire, 0) {
+            match decode(&wire[..len]) {
+                Ok((_, Msg::CreateSurface { width, height })) => {
+                    if width as i32 == sw && height as i32 == sh {
+                        saw_create = true;
+                    } else {
+                        proto_err = true;
+                    }
+                }
+                Ok((_, Msg::CommitDamage { x, y, w, h })) => {
+                    if x as i32 + w as i32 <= sw && y as i32 + h as i32 <= sh {
+                        saw_commit = true;
+                    } else {
+                        proto_err = true;
+                    }
+                }
+                Ok((_, Msg::AppIntent { kind, a, b, data_len, data })) => {
+                    if outcome.intent_count < 8 {
+                        outcome.intents[outcome.intent_count] = GuiIntent {
+                            kind,
+                            a,
+                            b,
+                            data_len,
+                            data,
+                        };
+                        outcome.intent_count += 1;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    proto_err = true;
+                }
+            }
+        }
+        crate::ipc::close_endpoint(ch, 0);
+
+        if proto_err || (snap.event_kind == EVENT_PAINT && (!saw_create || !saw_commit)) {
+            if let Some(idx) = slot_idx {
+                sp.free_slot(idx);
+            }
+            GUI_HEALTH[app_id].crashes = GUI_HEALTH[app_id].crashes.saturating_add(1);
+            GUI_HEALTH[app_id].last_fault = 1;
+            log("GUI_STOP\n");
+            return Err(1);
+        }
+
+        if let Some(idx) = slot_idx {
+            sp.slots[idx].dirty = false;
+            outcome.surface_slot = Some(idx);
+        }
+        GUI_HEALTH[app_id].last_fault = 0;
+        Ok(outcome)
     }
 }
 
@@ -373,6 +871,10 @@ global_asm!(
     ".global enter_user",
     "enter_user:",
     "mov eax,12",
+    "jmp enter_ring3",
+    ".global enter_gui_user",
+    "enter_gui_user:",
+    "mov eax,100",
     "jmp enter_ring3",
     ".global enter_elf_raw",
     "enter_elf_raw:",
@@ -644,7 +1146,54 @@ pub unsafe fn probe() {
     assert!(t1.str() == "hello!");
     let (c2, t2) = run_writer(t1.str(), 6, 0, b'?').expect("writer recover");
     assert!(c2 == 7 && t2.str() == "hello!?");
+
+    // Exercise ring-3 gui_apps crash containment for both Writer UI (app_id=1) and Files (app_id=0).
+    let mut snap: crate::display_proto::GuiSnapshot = core::mem::zeroed();
+    snap.magic = crate::display_proto::DISP_MAGIC;
+    snap.version = crate::display_proto::DISP_VERSION;
+    snap.win_w = 800;
+    snap.win_h = 500;
+    snap.screen_w = 1920;
+    snap.screen_h = 1080;
+    snap.scale_pct = 100;
+    snap.files[0].name_len = 4;
+    snap.files[0].name[..4].copy_from_slice(b"test");
+    snap.files[0].data_len = 2;
+    snap.files[0].data[..2].copy_from_slice(b"hi");
+
+    // 1) Writer UI (app_id=1): normal Paint -> FaultProbe (#PF, discards pending intent) -> Paint recovery.
+    snap.app_id = 1;
+    snap.event_kind = crate::display_proto::EVENT_PAINT;
+    let ok_w = run_gui(1, &mut snap).expect("writer ui paint");
+    assert!(ok_w.surface_slot.is_some());
+    let (px_w, _, _) = surface_pixels(ok_w.surface_slot.unwrap()).unwrap();
+    assert!(px_w[0] == 0xf7f9fe);
+
+    let before_gw = gui_health(1).1;
+    snap.event_kind = crate::display_proto::EVENT_FAULT_PROBE;
+    assert_eq!(run_gui(1, &mut snap).err(), Some(4));
+    assert!(gui_health(1).1 == before_gw + 1 && gui_health(1).2 == 4);
+
+    snap.event_kind = crate::display_proto::EVENT_PAINT;
+    let rec_w = run_gui(1, &mut snap).expect("writer ui recover");
+    assert!(rec_w.surface_slot.is_some());
     log("WRITER_CRASH_SAFE\n");
+
+    // 2) Files (app_id=0): normal Paint -> FaultProbe (#PF, discards pending intent) -> Paint recovery.
+    snap.app_id = 0;
+    snap.event_kind = crate::display_proto::EVENT_PAINT;
+    let ok_f = run_gui(0, &mut snap).expect("files ui paint");
+    assert!(ok_f.surface_slot.is_some());
+
+    let before_gf = gui_health(0).1;
+    snap.event_kind = crate::display_proto::EVENT_FAULT_PROBE;
+    assert_eq!(run_gui(0, &mut snap).err(), Some(4));
+    assert!(gui_health(0).1 == before_gf + 1 && gui_health(0).2 == 4);
+
+    snap.event_kind = crate::display_proto::EVENT_PAINT;
+    let rec_f = run_gui(0, &mut snap).expect("files ui recover");
+    assert!(rec_f.surface_slot.is_some());
+    log("GUI_CRASH_SAFE\n");
 
     probe_elf();
 }

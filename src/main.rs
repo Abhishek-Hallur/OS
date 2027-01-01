@@ -72,6 +72,8 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     sched::init(&mut screen.pool);
     vmm::init(&mut screen.pool, screen.ram);
     alloc::init(&mut screen.pool, screen.ram);
+    gfx::init_glyph_atlas(&mut screen.pool);
+    process::init_surface_pool(&mut screen.pool, screen.ram);
     elf::register_kernel_range(guard, 82 * 4096);
     if screen.trampoline != 0 {
         elf::register_kernel_range(screen.trampoline, 4096);
@@ -203,7 +205,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         if key {
             log("PRESENT\n")
         }
-        dirty = false;
+        dirty = ui.take_redraw_pending();
         idle();
         if ticks() >= 20 && !timer {
             timer = true;
