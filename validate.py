@@ -22,9 +22,9 @@ def check(name,flags):
     output=run('vm.py '+flags)
     (report/(name+'.log')).write_text(output)
     print('  '+output.splitlines()[0],flush=True)
-print(run('build.py'),run('verify.py'))
+print(run('build.py',240),run('verify.py'))
 for flavor in ('fault','isolation'):
-    run('build.py '+flavor)
+    run('build.py '+flavor,240)
     check(flavor,flavor)
 check('panels','panels')
 check('idle','idle')

@@ -458,7 +458,6 @@ const EINVAL: isize = -22;
 const ENOTTY: isize = -25;
 const ESPIPE: isize = -29;
 const ENOSYS: isize = -38;
-const ETIMEDOUT: isize = -110;
 const ECONNREFUSED: isize = -111;
 
 static RODATA_MSG: &[u8; 17] = b"ELF_PROBE_STDOUT\n";
@@ -551,12 +550,14 @@ pub unsafe extern "C" fn elf_main(sp: usize) -> usize {
 
     // 5. mmap / mprotect / munmap + W^X enforcement.
     check(syscall6(9, 0, 4096, 6, 0x22, !0usize, 0) == EINVAL, 140);
+    check(syscall6(9, 0, 4096, 0, 0x22, !0usize, 0) == EINVAL, 147);
     let map_addr = syscall6(9, 0, 8192, 3, 0x22, !0usize, 0) as usize;
     check(map_addr >= 0x6000_0000 && map_addr < 0x7000_0000, 141);
     let mp = map_addr as *mut u8;
     set_u8(mp, 0, 77);
     set_u8(mp, 4096, 88);
     check(syscall3(10, map_addr, 8192, 6) == EINVAL, 142);
+    check(syscall3(10, map_addr, 8192, 0) == EINVAL, 148);
     check(syscall3(10, map_addr, 8192, 1) == 0, 143);
     check(at_u8(mp as *const u8, 0) == 77 && at_u8(mp as *const u8, 4096) == 88, 144);
     let ur_path = *b"/dev/urandom\0";
@@ -568,8 +569,7 @@ pub unsafe extern "C" fn elf_main(sp: usize) -> usize {
     // 6. clock_gettime & nanosleep & sched_yield.
     let mut ts = [0i64; 2];
     check(syscall2(228, 1, (&raw mut ts) as usize) == 0, 150);
-    check(syscall2(228, 0, (&raw mut ts) as usize) == 0, 151);
-    check(read_i64_le((&raw const ts) as *const u8) > 1_700_000_000, 152);
+    check(syscall2(228, 0, (&raw mut ts) as usize) == ENOSYS, 151);
     let req = [0i64, 15_000_000i64];
     check(syscall2(35, (&raw const req) as usize, 0) == 0, 153);
     check(syscall0(24) == 0, 154);
@@ -689,7 +689,7 @@ pub unsafe extern "C" fn elf_main(sp: usize) -> usize {
 
     let futex_word: u32 = 10;
     check(syscall4(202, (&raw const futex_word) as usize, 0, 99, 0) == EAGAIN, 225);
-    check(syscall4(202, (&raw const futex_word) as usize, 0, 10, 0) == ETIMEDOUT, 226);
+    check(syscall4(202, (&raw const futex_word) as usize, 0, 10, 0) == ENOSYS, 226);
     check(syscall4(202, (&raw const futex_word) as usize, 1, 1, 0) == 0, 227);
 
     // 12. socket / connect / sendto / recvfrom loopback.

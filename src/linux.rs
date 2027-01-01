@@ -836,8 +836,10 @@ impl LinuxTask {
         }
         let ticks_req = (sec as u64)
             .saturating_mul(100)
-            .saturating_add((nsec as u64).div_ceil(10_000_000))
-            .min(500);
+            .saturating_add((nsec as u64).div_ceil(10_000_000));
+        if ticks_req > 500 {
+            return EINVAL;
+        }
         if ticks_req > 0 {
             let start = crate::hal::ticks();
             while crate::hal::ticks().saturating_sub(start) < ticks_req {
@@ -1055,7 +1057,8 @@ impl LinuxTask {
                 if cur != val {
                     EAGAIN
                 } else {
-                    ETIMEDOUT
+                    // There is no wait queue for Linux tasks yet.
+                    ENOSYS
                 }
             }
             FUTEX_WAKE | FUTEX_WAKE_BITSET => 0,
@@ -1069,11 +1072,10 @@ impl LinuxTask {
             _ => return EINVAL,
         }
         let t = crate::hal::ticks();
-        let sec = if clk_id == CLOCK_REALTIME {
-            1_798_761_600i64.saturating_add((t / 100) as i64)
-        } else {
-            (t / 100) as i64
-        };
+        if clk_id == CLOCK_REALTIME {
+            return ENOSYS;
+        }
+        let sec = (t / 100) as i64;
         let nsec = ((t % 100) * 10_000_000) as i64;
         let mut buf = [0u8; 16];
         buf[0..8].copy_from_slice(&sec.to_le_bytes());

@@ -40,6 +40,21 @@ pub const INTENT_NETWORK_ACTION: u8 = 16;
 pub const INTENT_SEARCH_ACTION: u8 = 17;
 pub const INTENT_DESK_CLOSE_SELF: u8 = 18;
 
+/// Use the kernel's dispatch identity, never a client-supplied app number.
+pub fn accepts_intent(app: usize, kind: u8) -> bool {
+    if app >= 11 {
+        return false;
+    }
+    match kind {
+        INTENT_WRITER_EDIT..=INTENT_WRITER_SET_CURSOR => app == 1,
+        INTENT_FILE_KEY..=INTENT_FILE_NAME_EDIT => app == 0,
+        INTENT_TERMINAL_EXEC..=INTENT_TERMINAL_CMD_EDIT => app == 2,
+        INTENT_SETTINGS_ACTION..=INTENT_SEARCH_ACTION => app == 3 + (kind - INTENT_SETTINGS_ACTION) as usize,
+        INTENT_DESK_CLOSE_SELF => true,
+        _ => false,
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SnapFile {
@@ -317,6 +332,13 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, Msg), &'static str> {
 
 #[cfg(user_probe)]
 pub unsafe fn tests() {
+    for kind in 1..INTENT_DESK_CLOSE_SELF {
+        assert_eq!((0..11).filter(|&app| accepts_intent(app, kind)).count(), 1);
+    }
+    assert!(!accepts_intent(8, INTENT_WRITER_EDIT));
+    assert!(!accepts_intent(10, INTENT_TERMINAL_EXEC));
+    assert!(!accepts_intent(11, INTENT_DESK_CLOSE_SELF));
+    assert!(accepts_intent(10, INTENT_SEARCH_ACTION));
     let mut wire = [0u8; MAX_WIRE];
     let cases = [
         Msg::CreateSurface { width: 800, height: 600 },

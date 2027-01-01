@@ -621,7 +621,8 @@ impl ElfProcess {
     ) -> Result<usize, isize> {
         const EINVAL: isize = -22;
         const ENOMEM: isize = -12;
-        if len == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
+        // Present x86 mappings here are readable. Reject permissions we cannot enforce.
+        if len == 0 || prot & 1 == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
             return Err(EINVAL);
         }
         let pages = len.div_ceil(PAGE_SIZE);
@@ -671,7 +672,7 @@ impl ElfProcess {
     pub unsafe fn sys_mprotect(&self, addr: usize, len: usize, prot: usize) -> isize {
         const EINVAL: isize = -22;
         const ENOMEM: isize = -12;
-        if addr % PAGE_SIZE != 0 || len == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
+        if addr % PAGE_SIZE != 0 || len == 0 || prot & 1 == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
             return EINVAL;
         }
         let aligned = match len.checked_add(PAGE_SIZE - 1) {

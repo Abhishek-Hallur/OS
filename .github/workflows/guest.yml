@@ -42,6 +42,11 @@ jobs:
           rustup toolchain install $tc --profile minimal --no-self-update
           $compiler = rustup which --toolchain $tc rustc
           "LUMA_RUST=$(Split-Path (Split-Path $compiler))" >> $env:GITHUB_ENV
+          if (Test-Path 'C:\mingw64\bin\gcc.exe') {
+            'C:\mingw64\bin' >> $env:GITHUB_PATH
+          } elseif (!(Get-Command gcc.exe -ErrorAction SilentlyContinue)) {
+            throw 'GNU host linker missing'
+          }
           # Microsoft winget-pkgs, SoftwareFreedomConservancy.QEMU 11.1.0 x64.
           curl.exe -fsSL --retry 2 --max-time 150 https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811.exe -o out/qemu.exe
           if ((Get-FileHash out/qemu.exe).Hash -ne 'F98A8AEB5F7FAEA9765B6DEE28316C266CD179D80354A2FED8E50176F9A2E59F') { throw 'QEMU checksum mismatch' }

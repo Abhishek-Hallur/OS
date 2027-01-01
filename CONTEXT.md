@@ -10,6 +10,10 @@ Completed the handoff policy update in the user-level Codex instructions and thi
 
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
+## Integration review after 5288f24
+
+Preserved eight local commits including the latest ring-3 GUI and Writer updates. The 28 report changes found alongside this tree are earlier local observations. Their digest 6f31f7ad does not match the later local ISO 3c2c3644. Use commit-specific hosted results for acceptance. Review changes pin Cargo to the selected compiler, isolate downloads, restrict GUI snapshots and intent dispatch, reject unsupported ELF protection modes and avoid synthetic time and futex results. Writer verification checks two generations after undo and redo. Keep testing on the remote runner. Do not run heavy jobs on the laptop.
+
 ## Team integration after 2cc4069
 
 ### Latest verified local checkpoint (Milestone 4 — CI, Docs, Dead-Code Cleanliness & Licensing Audit, unpushed on `main` over M3b)

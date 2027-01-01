@@ -10,6 +10,11 @@ out.mkdir(exist_ok=True)
 os.environ.update(TEMP=str(out), TMP=str(out), TMPDIR=str(out))
 host = 'x86_64-pc-windows-gnu'
 rust = Path(os.environ.get('LUMA_RUST', Path.home() / '.rustup/toolchains' / ('stable-' + host)))
+rust = rust.resolve()
+cargo = rust / 'bin/cargo.exe'
+os.environ['RUSTC'] = str(rust / 'bin/rustc.exe')
+os.environ['CARGO_BUILD_JOBS'] = '1'
+os.environ['CARGO_HOME'] = str(out / 'cargo-home')
 target = 'x86_64-unknown-uefi'
 sysroot = out / 'sys'
 if not (sysroot / 'lib/rustlib' / target / 'lib').exists():
@@ -52,7 +57,7 @@ apps_env['CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS'] = f'--sysroot {sysroot_ab
 apps_env['CARGO_TARGET_X86_64_UNKNOWN_UEFI_LINKER'] = lld_path
 for name in ['calc', 'words', 'writer', 'gui_apps'] + (['probe'] if 'isolation' in sys.argv else []):
     sp.run([
-        'cargo', 'rustc', '--locked',
+        cargo, 'rustc', '--locked',
         '--manifest-path', 'apps/Cargo.toml',
         '--target', target,
         '--bin', name,
@@ -124,7 +129,7 @@ k_env['CARGO_TARGET_X86_64_UNKNOWN_UEFI_RUSTFLAGS'] = k_rustflags
 k_env['CARGO_TARGET_X86_64_UNKNOWN_UEFI_LINKER'] = lld_path
 
 sp.run([
-    'cargo', 'build', '--locked',
+    cargo, 'build', '--locked',
     '--target', target,
     '--bin', 'luma_kernel',
     '--release',

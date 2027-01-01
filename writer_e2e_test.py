@@ -74,6 +74,15 @@ def verify_disk_snapshot(disk: Path, name: bytes, expected_content: bytes) -> in
         snapshots.append((seq, body))
     assert snapshots, "no LUMA-FS1 snapshots found on disk"
     seq, body = max(snapshots, key=lambda item: item[0])
+    # Autosave commits each presented edit. The previous generation must
+    # contain the undone document, independently of the key event markers.
+    assert len(snapshots) == 2, snapshots[0][0]
+    prev_seq, prev = min(snapshots, key=lambda item: item[0])
+    assert prev_seq + 1 == seq
+    previous = next(prev[i:i+2080] for i in range(0, 8*2080, 2080)
+                    if prev[i] == len(name) and prev[i+4:i+4+len(name)] == name)
+    size = int.from_bytes(previous[2:4], 'little')
+    assert previous[32:32+size] == b'ab', 'undo did not persist the previous text'
     rec = next(
         (
             body[i : i + 2080]

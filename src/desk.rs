@@ -620,12 +620,8 @@ impl Desk {
         out.choice = self.choice as u8;
         out.ui_scale = self.vol.ui_scale;
         out.mode_count = self.mode_count as u8;
-        out.name_len = self.name.len as u8;
-        out.query_len = self.query.len as u8;
-        out.cmd_len = self.cmd.len as u8;
-        out.notice_count = self.notice.len() as u8;
+        out.notice_count = if app_id == 7 { self.notice.len() as u8 } else { 0 };
         out.cursor = self.cursor as u16;
-        out.output_len = self.output.len as u16;
         out.pref_w = self.vol.pref_w;
         out.pref_h = self.vol.pref_h;
         out.ram_kib = (self.ram * 4) as u32;
@@ -673,21 +669,25 @@ impl Desk {
         out.modes = self.modes;
 
         out.name = [0; 24];
-        let nl = self.name.len.min(24);
+        let nl = if app_id == 0 { self.name.len.min(24) } else { 0 };
+        out.name_len = nl as u8;
         out.name[..nl].copy_from_slice(&self.name.str().as_bytes()[..nl]);
         out.query = [0; 24];
-        let ql = self.query.len.min(24);
+        let ql = if app_id == 10 { self.query.len.min(24) } else { 0 };
+        out.query_len = ql as u8;
         out.query[..ql].copy_from_slice(&self.query.str().as_bytes()[..ql]);
         out.cmd = [0; 64];
-        let cl = self.cmd.len.min(64);
+        let cl = if app_id == 2 { self.cmd.len.min(64) } else { 0 };
+        out.cmd_len = cl as u8;
         out.cmd[..cl].copy_from_slice(&self.cmd.str().as_bytes()[..cl]);
         out.output = [0; 512];
-        let ol = self.output.len.min(512);
+        let ol = if app_id == 2 { self.output.len.min(512) } else { 0 };
+        out.output_len = ol as u16;
         out.output[..ol].copy_from_slice(&self.output.str().as_bytes()[..ol]);
 
         for k in 0..6 {
             out.notices[k] = [0; 64];
-            let s = self.notice.entry(k);
+            let s = if app_id == 7 { self.notice.entry(k) } else { "" };
             let sl = s.len().min(64);
             out.notices[k][..sl].copy_from_slice(&s.as_bytes()[..sl]);
             out.notice_lens[k] = sl as u8;
@@ -696,6 +696,18 @@ impl Desk {
         let mut pack_scratch = [0u8; 2048];
         for (idx, f) in self.vol.files.iter().enumerate() {
             let dst = &mut out.files[idx];
+            // The shared snapshot buffer is reused across synchronous calls.
+            // Clear all fields, including lengths, when this view needs no file.
+            let visible = match app_id {
+                0 => true,
+                1 | 8 => idx == self.doc && !f.trash,
+                10 => !f.trash,
+                _ => false,
+            };
+            if !visible {
+                *dst = crate::display_proto::SnapFile::empty();
+                continue;
+            }
             dst.name = [0; 24];
             dst.data = [0; 2048];
             let fnl = f.name.len.min(24);
@@ -748,6 +760,10 @@ impl Desk {
     }
     fn apply_intent(&mut self, app_id: usize, intent: &crate::process::GuiIntent) {
         use crate::display_proto::*;
+        if !accepts_intent(app_id, intent.kind) {
+            log("GUI_INTENT_DENIED\n");
+            return;
+        }
         match intent.kind {
             INTENT_WRITER_EDIT => {
                 if self.vol.files[self.doc].locked {
@@ -829,7 +845,10 @@ impl Desk {
             INTENT_WRITER_SAVE => {
                 log("SAVE_KEY\n");
                 self.save();
-                if !self.dirty_doc {
+                if self.store.status() != "Local disk" {
+                    self.notice.set("No disk save. Changes are in memory only.");
+                    crate::process::invalidate_gui(7);
+                } else if !self.dirty_doc {
                     self.notice.set(
                         fmt(format_args!(
                             "Saved {} ({} B)",
