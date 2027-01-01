@@ -1397,9 +1397,11 @@ impl Desk {
                             .str(),
                         );
                         self.paint_blocked[i] = true;
-                        self.raise(7);
-                        crate::process::invalidate_gui(7);
-                        self.redraw_pending = true;
+                        if i != 7 {
+                            self.raise(7);
+                            crate::process::invalidate_gui(7);
+                            self.redraw_pending = true;
+                        }
                     }
                 }
             }

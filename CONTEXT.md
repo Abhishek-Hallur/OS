@@ -12,6 +12,18 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Team integration after 2cc4069
 
+### Latest verified local checkpoint (Milestone 4 — CI, Docs, Dead-Code Cleanliness & Licensing Audit, unpushed on `main` over M3b)
+- **Dead-code warning cleanup (`src/media.rs`):** Added `#[allow(dead_code)]` on unused `Bitmaps::draw` and `Bitmaps::paint` (since ring-3 `apps/gui_apps` now renders `Player` and `Files` previews), achieving **0 compiler warnings** across kernel and app builds.
+- **Validation & CI coverage (`validate.py`, `.github/workflows/guest.yml`):**
+  - Wired bounded `net_test.py` (`90s`) and `writer_e2e_test.py` (`120s`) runs into `validate.py`.
+  - Added `'Cargo.toml'`, `'Cargo.lock'`, `'.cargo/**'`, `'apps/**/Cargo.toml'`, and `'apps/**/Cargo.lock'` to `on.push.paths` and `on.pull_request.paths` in `.github/workflows/guest.yml` (which runs `validate.py`), and archived `Cargo.lock` and `apps/Cargo.lock` alongside `assets/OFL.txt` and `rust-std` licenses in `out/verified/`.
+- **Documentation & licensing/crypto audit (`AUDIT.md`, `BUGS.md`, `ARCHITECTURE.md`, `PROGRESS.md`, `CONTEXT.md`):**
+  - Replaced outdated pre-M3b descriptions of in-kernel Writer/GUI views with the verified M3b architecture: all 11 built-in desktop GUI apps (`Files`, `Writer`, `Terminal`, `Settings`, `Tasks`, `Software`, `Monitor`, `Alerts`, `Player`, `Network`, `Search`), including **Writer UI**, execute in ring 3 (`out/gui_apps.exe`) over `src/display_proto.rs` (`GUI_CRASH_SAFE`, `WRITER_CRASH_SAFE`), while `K02`/`K03` general multi-CPU ring-3 scheduling, arbitrary third-party/dynamic ELF GUI apps, external internet routing, and browser (`B01`) remain open.
+  - Updated `N01` / networking status to reflect `virtio-net` + `smoltcp` offline DHCPv4/ARP/UDP/TCP (`net_test.py`) with external internet routing disabled/unsupported.
+  - **Adopted Cargo crates (`Cargo.lock`, all verified permissive OSI-approved licenses) & zero custom crypto:**
+    - `fontdue 0.9.5` (`MIT OR Apache-2.0 OR Zlib`), `tiny-skia 0.11.4` (`BSD-3-Clause`), `libm 0.2.16` (`MIT`), `hashbrown 0.15.5` (`MIT OR Apache-2.0`), `linked_list_allocator 0.10.6` (`Apache-2.0/MIT`), `starry-fatfs 0.4.1-preview.2` (`MIT`), `sha2 0.10.9` (`MIT OR Apache-2.0`), `hmac 0.12.1` (`MIT OR Apache-2.0`), `aes-gcm 0.10.3` (`Apache-2.0 OR MIT`), `chacha20poly1305 0.10.1` (`Apache-2.0 OR MIT`), `ed25519-dalek 2.2.0` (`BSD-3-Clause`), `x25519-dalek 2.0.1` (`BSD-3-Clause`), `rustls 0.23.49` (`Apache-2.0 OR ISC OR MIT`), `rustls-pki-types 1.16.0` (`MIT OR Apache-2.0`), `rustls-webpki 0.103.17` (`ISC`), `smoltcp 0.12.0` (`0BSD`), `zeroize 1.9.2` (`Apache-2.0 OR MIT`), `subtle 2.6.1` (`BSD-3-Clause`), plus `assets/Manrope.ttf` (`OFL-1.1`).
+    - Confirmed zero custom cryptographic implementations (`src/crypto.rs` relies strictly on the `RustCrypto`, `dalek`, and `rustls` crates above, conditioning `RDTSC`/PIT/CPUID-guarded `RDRAND` entropy via `sha2::Sha256`), zero GPL/AGPL/proprietary dependencies (`apps/Cargo.lock` has zero external crates), and safe GitHub publication.
+
 ### Latest verified local checkpoint (Milestone 3b — Full Ring-3 GUI App Migration over `src/display_proto.rs` including Writer UI, unpushed on `main` over M3a)
 - **Ring-3 GUI applications (`apps/gui_apps/{main.rs, proto.rs, gfx.rs, apps.rs}`, `apps/Cargo.toml`, `build.py`):**
   - Migrated all 11 built-in desktop GUI apps (`0=Files`, `1=Writer`, `2=Terminal`, `3=Settings`, `4=Tasks`, `5=Software`, `6=Monitor`, `7=Alerts`, `8=Player`, `9=Network`, `10=Search`)—including **Writer UI**—out of the kernel into a standalone CPL-3 PE32+ binary `out/gui_apps.exe` (`51,712` bytes, `13` section pages `<= 93`, zero writable `.data`/`.bss` sections; `calc.exe` = `3,072` B, `words.exe` = `3,072` B).
@@ -26,7 +38,7 @@ Update this file at meaningful milestones, before long operations, immediately o
 - **`isolation` crash probes (`src/process.rs`, `vm.py`):**
   - Kept `writer.exe` crash test and added deliberate `#PF` (`EVENT_FAULT_PROBE` emitting an intent before faulting) crash-containment & recovery probes for both **Writer UI** (`app_id=1`) -> **`WRITER_CRASH_SAFE`** and **`Files`** (`app_id=0`) -> **`GUI_CRASH_SAFE`**.
 - **Verified M3b gates (all exit `0`, sequential on final build, `out/session.lfs` preserved):**
-  - `build.py` (`EFI 4,078,080`, `ISO 8,437,760`) & `verify.py` (`f1a6ad5040cb311499411290580fb199160b709e84ca114ff6a9d980c9b95f10`)
+  - `build.py` (`EFI 4,078,080`, `ISO 8,437,760`) & `verify.py` (`3c2c3644293bfa99d5d25560725ed6da46dd9bcccd869ef7fc62b838bee52de5`)
   - `build.py isolation` (`EFI 5,142,016`) & `vm.py isolation` (`DISP_PROTO_OK`, `WRITER_CRASH_SAFE`, `GUI_CRASH_SAFE`, `ELF_LOAD_OK`, `ACCESS_OK`, `LINUX_SYSCALLS_OK`, `USER_OK`)
   - `vm.py small test` (`96 MiB`, all 11 windows & glyph ink checks), `vm.py panels`, `click_suite.py --local` (`12/12` PASS including `200%`), `storage_test.py`, `lifecycle_test.py`, `recovery_test.py` (`6/6`), `nvram_test.py`, and `net_test.py`.
 - **Remaining scope:** M4 (Writer `Ctrl+Z`/`Ctrl+Y`/`Ctrl+S` keystroke E2E test `writer_e2e_test.py`, `validate.py` + `.github/workflows/guest.yml` CI coverage, and licensing/docs audit).
@@ -155,11 +167,11 @@ Reviewed these free references at checkpoint `766a43a`. Start with [Writing an O
 
 - The previous 0.2 checkpoint was `9f67b39`. See `c8352c2` for returning syscalls and `db1bbf1` for the new desktop controls and file previews. The latest full revision is available in Git history.
 - The normal image is **out/Luma-0.3.iso**. A local out/Luma.iso can be an older release. Do not confuse the diagnostic Fault.iso and Isolation.iso images with the normal boot image.
-- UEFI exits before the native desktop starts. The kernel owns its stacks, page tables, interrupts and PS/2 input. There are fixed desktop and worker slots. The dedicated second-CPU worker handles queued loopback requests. There is no general multicore scheduling.
-- Only calc and wc run as protected ring-3 programs. Most GUI applications are still privileged. The PE32+ loader only accepts the trusted local catalog. The versioned INT 0x80 ABI supports exit, ticks, descriptor reads, close, size, anonymous mapping, protection and unmap. See src/process.rs, src/services.rs, src/task.rs and apps/services.rs.
+- UEFI exits before the native desktop starts. The kernel owns its stacks, page tables, interrupts, PS/2 input, and the ring-0 compositor shell (wallpaper, top bar, dock, panels, window frames/input, and `SurfacePool`). A bounded 8-thread kernel scheduler (`src/sched.rs`) and dedicated AP1 worker handle queued kernel work and cross-CPU IPC (`CROSS_IPC_OK`, `AP1_THREAD_OK`); `K02`/`K03` general multi-CPU ring-3 scheduling remains open.
+- All 11 built-in desktop GUI apps (`Files`, `Writer`, `Terminal`, `Settings`, `Tasks`, `Software`, `Monitor`, `Alerts`, `Player`, `Network`, `Search`), including **Writer UI**, execute in ring 3 (`out/gui_apps.exe`) over `src/display_proto.rs` (`GUI_CRASH_SAFE`, `WRITER_CRASH_SAFE`), alongside `calc.exe`, `words.exe`, `writer.exe`, `probe.exe`, and static ELF64 `elf_probe.elf` (46 `musl`-targeted Linux syscalls via `SYSCALL`/`SYSRET` and `access_ok`). The PE32+ loader only accepts the trusted local catalog. The versioned INT 0x80 ABI supports exit, ticks, descriptor reads, close, size, anonymous mapping, protection, unmap, and bounded IPC channels (`MAX_CHANNELS = 16`, `QUEUE_CAP = 8`). See `src/process.rs`, `src/services.rs`, `src/ipc.rs`, `src/display_proto.rs`, `src/elf.rs`, `src/linux.rs`, `src/task.rs`, and `apps/`.
 - The marked virtio volume uses alternating flushed, CRC-checked snapshots. The filesystem has eight flat ASCII slots of 2048 bytes. Compression does not increase capacity. The read-only attribute is not user authorization. There is no authentication or encrypted profile.
-- The Luma menu opens with Ctrl+G, controls with Ctrl+K and window overview with Ctrl+O. F1–F10 open apps, F11 changes desks and F12 searches. File previews, reduced motion, enlarged pointer and notifications are implemented. The default browser is explicitly unsupported.
-- There is no external network driver, TCP, DNS, TLS, arbitrary executable runtime, hardware-accelerated compositor, production sandbox, signed package channel or automatic OS update. The detailed audit covers the remaining requirements and test gaps.
+- The Luma menu opens with Ctrl+G, controls with Ctrl+K and window overview with Ctrl+O. F1–F10 open apps, F11 changes desks and F12 searches. File previews, reduced motion, enlarged pointer and notifications are implemented. The default browser is explicitly unsupported (`B01`).
+- `src/virtio_net.rs` + `smoltcp 0.12.0` provide offline DHCPv4, ARP, ICMP, UDP, and TCP against isolated QEMU SLIRP (`restrict=on`, `net_test.py`) with loopback fallback when `-nic none` is used; external internet routing, IPv6, live WAN DNS/TLS, arbitrary third-party/dynamic ELF GUI apps, hardware-accelerated compositor, production sandbox, signed package channel, and automatic OS updates remain disabled/unimplemented. `src/crypto.rs` uses permissive `RustCrypto`/`dalek`/`rustls` crates (`CRYPTO_OK`, zero custom crypto). The detailed audit covers the remaining requirements and test gaps.
 
 ## Last verified checkpoint
 
@@ -243,8 +255,8 @@ Note: [releases/Luma-0.3-iso.zip](releases/Luma-0.3-iso.zip) still contains the 
 
 ## Open remaining architecture scope
 
-1. Concurrent ring-3 user processes running simultaneously on CPU 0 and CPU 1 (with cross-CPU fault isolation tests).
-2. User-mode window services, general event waits, filesystem growth (beyond 8 flat 2048-byte ASCII slots), and an isolated VM network peer.
+1. Concurrent ring-3 user processes running simultaneously across CPU 0 and CPU 1 (with cross-CPU fault isolation tests).
+2. General multi-directory filesystem beyond 8 flat 2048-byte ASCII slots, arbitrary dynamic ELF / third-party GUI binary sandboxing, and external internet routing / browser support.
 3. All other open requirements in [AUDIT.md](AUDIT.md) and [BROWSER.md](BROWSER.md) (drivers, accounts, accessibility, secure updates, recovery, office/media tools, comparable workload tests).
 
 ## Verification and handoff

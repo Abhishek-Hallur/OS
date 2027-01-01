@@ -353,7 +353,7 @@ impl phy::Device for VirtioNet {
                 return None;
             }
 
-            let frame_len = (total_len - VIRTIO_NET_HDR_LEN).min(BUF_SIZE);
+            let frame_len = (total_len - VIRTIO_NET_HDR_LEN).min(BUF_SIZE - VIRTIO_NET_HDR_LEN);
             let buf_addr = self.rx_dma + desc_id * BUF_SIZE;
             core::ptr::copy_nonoverlapping(
                 (buf_addr + VIRTIO_NET_HDR_LEN) as *const u8,

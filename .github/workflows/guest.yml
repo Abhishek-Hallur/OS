@@ -3,10 +3,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main, review]
-    paths: ['src/**', 'apps/**', 'seed/**', 'assets/**', '*.py', '.github/workflows/guest.yml']
+    paths: ['src/**', 'apps/**', 'seed/**', 'assets/**', '*.py', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'apps/**/Cargo.toml', 'apps/**/Cargo.lock', '.github/workflows/guest.yml']
   pull_request:
     branches: [main]
-    paths: ['src/**', 'apps/**', 'seed/**', 'assets/**', '*.py', '.github/workflows/guest.yml']
+    paths: ['src/**', 'apps/**', 'seed/**', 'assets/**', '*.py', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'apps/**/Cargo.toml', 'apps/**/Cargo.lock', '.github/workflows/guest.yml']
 permissions:
   contents: read
 concurrency:
@@ -54,7 +54,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python -B build.py
           python -B verify.py
-      - name: Test kernel, isolation, storage, desktop, SMP and benchmarks
+      - name: Test kernel, isolation, storage, desktop, SMP, network, writer E2E and benchmarks
         id: acceptance
         run: |
           python -B validate.py
@@ -77,9 +77,10 @@ jobs:
           $digest = (Get-FileHash out/Luma-0.3.iso).Hash.ToLowerInvariant()
           if ((Get-Content reports/validated.sha256) -ne "$digest  Luma-0.3.iso") { throw 'Final ISO changed since validation' }
           New-Item -Type Directory out/verified
-          Copy-Item out/Luma-0.3.iso,reports/validated.sha256,assets/OFL.txt,out/rust-std-*/LICENSE-* out/verified/
+          Copy-Item out/Luma-0.3.iso,reports/validated.sha256,assets/OFL.txt,Cargo.lock,out/rust-std-*/LICENSE-* out/verified/
+          Copy-Item apps/Cargo.lock out/verified/apps-Cargo.lock
           Copy-Item reports/final.csv,reports/idle.json,out/*.py.txt,reports/desktop.png,reports/settings.png out/verified/
-          Write-Output "::notice::Verified ISO SHA256 $digest"
+          Write-Output "::notice::Verified ISO SHA256 $digest (Cargo.lock + apps/Cargo.lock permissive crate manifests and assets/OFL.txt archived)"
       - name: Publish verified VM image and measurements
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

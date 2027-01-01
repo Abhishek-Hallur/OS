@@ -463,12 +463,14 @@ impl ElfProcess {
             pd.add(pd_idx).write(frame as u64 | 7);
             frame
         } else if pd_e & 128 != 0 {
-            // Split 2 MiB kernel page into a private 4 KiB PT (supervisor-only entries).
+            // Split 2 MiB kernel page into a private 4 KiB PT (supervisor-only entries),
+            // preserving the original PDE NX bit so executable kernel text stays RX.
             let frame = self.alloc_pt_frame()?;
             let base_2m = va & !0x1f_ffff;
+            let nx_bit = pd_e & NX;
             let dst = frame as *mut u64;
             for n in 0..512usize {
-                dst.add(n).write((base_2m + n * PAGE_SIZE) as u64 | 3 | NX);
+                dst.add(n).write((base_2m + n * PAGE_SIZE) as u64 | 3 | nx_bit);
             }
             pd.add(pd_idx).write(frame as u64 | 7);
             frame

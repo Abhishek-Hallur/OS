@@ -55,6 +55,7 @@ global_asm!(
     "push rdx",
     "mov eax,1",
     "cpuid",
+    "shr ebx,24",
     "and ebx,1",
     "shl rbx,6",
     "lea rcx,[rip+CPU_FRAMES]",

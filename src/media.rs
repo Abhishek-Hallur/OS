@@ -57,9 +57,11 @@ impl Bitmaps {
     pub fn frames(&self) -> u64 {
         self.count as u64
     }
+    #[allow(dead_code)]
     pub fn draw(&self, g: &mut Canvas, x: i32, y: i32, n: u64) {
         self.paint(g, x, y, n, 432, 240)
     }
+    #[allow(dead_code)]
     pub fn paint(&self, g: &mut Canvas, x: i32, y: i32, n: u64, max_w: usize, max_h: usize) {
         let zoom = (max_w / self.width).min(max_h / self.height) as i32;
         let x = x - self.width as i32 * zoom / 2;
