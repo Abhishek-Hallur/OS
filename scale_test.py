@@ -29,12 +29,12 @@ def stop_guest():
         p.kill()
         p.wait()
 
-def wait_for(mark, timeout=15):
+def wait_for(mark, timeout=15, start=0):
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < timeout:
         if p.poll() is not None:
             raise RuntimeError('QEMU exited early: ' + log.read_text(errors='ignore'))
-        if mark in log.read_text(errors='ignore'):
+        if mark in log.read_text(errors='ignore')[start:]:
             return
         time.sleep(0.05)
     raise RuntimeError(f'Timeout waiting for {mark}: ' + log.read_text(errors='ignore'))
@@ -45,6 +45,7 @@ def send(cmd):
 
 wait_for('FRAME')
 wait_for('GOP 1920x1080 ')
+wait_for('UI_SCALE 100\n')
 send('sendkey f4 35')
 wait_for('Settings')
 for _ in range(5):
@@ -59,10 +60,11 @@ for _ in range(3):
     send('mouse_move 125 9')
     time.sleep(0.1)
 time.sleep(0.15)
+before = len(log.read_text())
 send('mouse_button 1')
 time.sleep(0.15)
 send('mouse_button 0')
-wait_for('\nSCALE\n')
+wait_for('UI_SCALE 200\n', timeout=4, start=before)
 time.sleep(0.4)
 for _ in range(10):
     send('sendkey down 35')
@@ -74,16 +76,16 @@ time.sleep(0.3)
 for _ in range(6):
     send('mouse_move -123 20')
     time.sleep(.1)
+before = len(log.read_text())
 send('mouse_button 1')
 time.sleep(.15)
 send('mouse_button 0')
-deadline = time.perf_counter() + 4
-while log.read_text().splitlines().count('SCALE') < 2:
-    if time.perf_counter() > deadline:
-        raise RuntimeError('failed to switch back from 200%')
-    time.sleep(.05)
+wait_for('UI_SCALE 100\n', timeout=4, start=before)
 send('quit')
 p.wait(5)
+presented = [line for line in log.read_text().splitlines() if line.startswith('UI_SCALE ')]
+if presented != ['UI_SCALE 100', 'UI_SCALE 200', 'UI_SCALE 100']:
+    raise RuntimeError(f'Unexpected scale sequence: {presented}')
 
 destination = Path('out' if '--local' in sys.argv else 'reports')
 for scale in [100, 200]:

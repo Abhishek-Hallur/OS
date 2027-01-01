@@ -4,13 +4,15 @@ import os
 import sys
 import struct
 import zlib
+import uuid
+import atexit
 from pathlib import Path
 from PIL import Image
 
 q = Path(os.getenv('LUMA_QEMU', 'C:/Program Files/qemu'))
-disk = Path('out/test-disp.lfs')
+disk = Path('out') / f'test-{uuid.uuid4().hex}.lfs'
 marker = b'LUMA-VM-VOLUME-01\0'
-with disk.open('wb') as f:
+with disk.open('xb') as f:
     f.write(marker)
     f.truncate(1048576)
 
@@ -30,7 +32,13 @@ def boot():
     ]
     p = sp.Popen(args, stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.PIPE,
                  creationflags=sp.BELOW_NORMAL_PRIORITY_CLASS)
+    atexit.register(stop_guest, p)
     return p, log
+
+def stop_guest(p):
+    if p.poll() is None:
+        p.kill()
+        p.wait()
 
 def wait_for(p, log, mark, timeout=15):
     t0 = time.perf_counter()
@@ -57,15 +65,15 @@ for _ in range(5):
     send(p, 'sendkey down 35')
     time.sleep(0.15)
 time.sleep(0.25)
-send(p, 'mouse_move -78 -33')
+send(p, 'mouse_move -78 35')
 time.sleep(0.15)
-send(p, 'mouse_move -78 -34')
+send(p, 'mouse_move -78 36')
 time.sleep(0.15)
 send(p, 'mouse_button 1')
 time.sleep(0.15)
 send(p, 'mouse_button 0')
 wait_for(p, log, 'DISK_PREF_SAVED')
-wait_for(p, log, 'RES')
+wait_for(p, log, '\nRES\n')
 txt1 = log.read_text(errors='ignore')
 send(p, 'quit')
 p.wait(5)
@@ -85,10 +93,12 @@ im2.save('reports/disp-boot2.png')
 assert 'DISK_PREF 1280x800' in txt2 and 'GOP 1280x800' in txt2 and im2.size == (1280, 800), txt2
 print('BOOT2 PASS (SAME BUILD APPLIED 1280x800):', im2.size)
 
-# Boot 3: write invalid mode 9999x9999 to LBA 1 with valid CRC -> must log GOP_FALLBACK and boot 1920x1080!
+# Boot 3: invalid mode at the display preference sector must fall back.
 hdr = b'LUMA-DSP' + struct.pack('<HH', 9999, 9999)
 sec = hdr + struct.pack('<I', zlib.crc32(hdr) & 0xffffffff)
 sec = sec.ljust(512, b'\0')
+if disk.resolve() != Path.cwd() / disk or disk.stat().st_nlink != 1:
+    raise RuntimeError('unexpected test volume')
 with disk.open('r+b') as f:
     f.seek(104 * 512)
     f.write(sec)

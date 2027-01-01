@@ -1,0 +1,65 @@
+name: Luma VM checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/**', 'apps/**', 'seed/**', 'assets/**', '*.py', '.github/workflows/guest.yml']
+permissions:
+  contents: read
+concurrency:
+  group: luma-guest
+  cancel-in-progress: false
+jobs:
+  guest:
+    if: github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      RAYON_NUM_THREADS: '1'
+      RUSTUP_HOME: ${{ github.workspace }}\out\rustup
+      LUMA_QEMU: ${{ github.workspace }}\out\qemu
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.14'
+      - name: Prepare isolated build tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -Type Directory -Force out
+          python -m venv out/venv
+          ./out/venv/Scripts/python.exe -m pip install --only-binary=:all: --no-cache-dir numpy==2.4.6 Pillow==13.0.0
+          "$pwd\out\venv\Scripts" >> $env:GITHUB_PATH
+          $tc = '1.100.0-x86_64-pc-windows-gnu'
+          rustup toolchain install $tc --profile minimal --no-self-update
+          $compiler = rustup which --toolchain $tc rustc
+          "LUMA_RUST=$(Split-Path (Split-Path $compiler))" >> $env:GITHUB_ENV
+          # Microsoft winget-pkgs, SoftwareFreedomConservancy.QEMU 11.1.0 x64.
+          curl.exe -fsSL --retry 2 --max-time 150 https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811.exe -o out/qemu.exe
+          if ((Get-FileHash out/qemu.exe).Hash -ne 'F98A8AEB5F7FAEA9765B6DEE28316C266CD179D80354A2FED8E50176F9A2E59F') { throw 'QEMU checksum mismatch' }
+          7z x out/qemu.exe "-o$env:LUMA_QEMU" -y -bso0
+          foreach ($file in 'qemu-system-x86_64.exe','share/edk2-i386-vars.fd','share/edk2-x86_64-code.fd') {
+            if (!(Test-Path (Join-Path $env:LUMA_QEMU $file))) { throw "Missing QEMU file $file" }
+          }
+      - name: Build and verify boot media
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -B build.py
+          python -B verify.py
+      - name: Test kernel, isolation, storage, desktop, SMP and benchmarks
+        id: acceptance
+        run: python -B validate.py
+      - name: Verify display changes and pointer input
+        if: always() && !cancelled() && steps.acceptance.outcome != 'skipped'
+        run: |
+          $failed = @()
+          foreach ($case in 'scale_test.py','click_suite.py','nvram_test.py','matrix_test.py','res_1366_block_test.py') {
+            python -B $case
+            if ($LASTEXITCODE -ne 0) { $failed += $case }
+          }
+          if ($failed.Count) { throw "Failed checks $failed" }

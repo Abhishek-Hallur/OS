@@ -149,6 +149,7 @@ impl Storage {
             return false;
         }
         let Some(disk) = self.disk.as_mut() else {
+            log("DISK_PREF_FAIL\n");
             return false;
         };
         let mut sec = [0u8; 512];
@@ -161,6 +162,7 @@ impl Storage {
             log("DISK_PREF_SAVED\n");
             true
         } else {
+            self.failed = true;
             log("DISK_PREF_FAIL\n");
             false
         }
@@ -183,7 +185,7 @@ impl Storage {
             // Byte 24 is outside the original header CRC. Never treat a
             // newer format as a damaged slot that the next save can reuse.
             // Continue scanning for a known snapshot to expose in memory.
-            if &h[..8] == MAGIC && h[24] > FORMAT {
+            if h.starts_with(b"LUMA-FS") && (&h[..8] != MAGIC || h[24] > FORMAT) {
                 self.failed = true;
                 log("UNSUPPORTED_VOLUME\n");
                 continue;

@@ -116,6 +116,9 @@ try:
                 for key in seq.split():
                     volume_key(key)
                 time.sleep(.35)
+        if 'display-denied' in sys.argv:
+            import recovery_test
+            recovery_test.try_display_save(send, volume_key, wait)
     if 'panels' in sys.argv:
         import panel_test
         panel_test.test(send)

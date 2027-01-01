@@ -226,8 +226,13 @@ impl Desk {
         let base_h = (self.h - 178).clamp(420, 560);
         let nw = (base_w * sc / 100).clamp(520, max_w);
         let nh = (base_h * sc / 100).clamp(360, max_h);
+        let maximized = self.maximized_bounds();
         for w in &mut self.windows {
-            if !w.maximized {
+            if w.maximized {
+                // Keep the titlebar reachable if scale changes while maximized.
+                (w.x, w.y, w.w, w.h) = maximized;
+                w.saved.1 = w.saved.1.clamp(bar + 2, (dy - TITLE_H - 12).max(bar + 2));
+            } else {
                 w.w = nw;
                 w.h = nh;
                 w.x = ((self.w - w.w) / 2).max(12);
@@ -338,11 +343,16 @@ impl Desk {
             w.minimized = true;
         }
     }
+    fn maximized_bounds(&self) -> (i32, i32, i32, i32) {
+        let top = self.sc(BAR_H).min(76) + 10;
+        let bottom = self.dock_rect().1 - 10;
+        (12, top, self.w - 24, (bottom - top).max(TITLE_H))
+    }
     fn toggle_max(&mut self, i: usize) {
         if i >= 11 {
             return;
         }
-        let max_h = (self.h - BAR_H - DOCK_H - DOCK_MARGIN - 20).max(self.win_h());
+        let bounds = self.maximized_bounds();
         let w = &mut self.windows[i];
         if w.maximized {
             let (sx, sy, sw, sh) = w.saved;
@@ -351,13 +361,12 @@ impl Desk {
             w.w = sw;
             w.h = sh;
             w.maximized = false;
+            log("WINDOW_RESTORED\n");
         } else {
             w.saved = (w.x, w.y, w.w, w.h);
-            w.x = 12;
-            w.y = BAR_H + 10;
-            w.w = (self.w - 24).max(624);
-            w.h = max_h;
+            (w.x, w.y, w.w, w.h) = bounds;
             w.maximized = true;
+            log("WINDOW_MAXIMIZED\n");
         }
     }
     pub fn move_to(&mut self, x: i32, y: i32) {
@@ -367,19 +376,22 @@ impl Desk {
             if self.windows[i].maximized {
                 return;
             }
-            let max_y = (self.h - DOCK_H - DOCK_MARGIN - TITLE_H - 12).max(BAR_H + 2);
+            let min_y = self.sc(BAR_H).min(76) + 2;
+            let max_y = (self.dock_rect().1 - TITLE_H - 12).max(min_y);
             let w = &mut self.windows[i];
             w.x = x.clamp(0, (self.w - w.w).max(0));
-            w.y = y.clamp(BAR_H + 2, max_y);
+            w.y = y.clamp(min_y, max_y);
         }
     }
     fn snap(&mut self, n: u8) {
         let i = self.top();
         if i < 11 {
-            let half_w = ((self.w - 30) / 2).max(420);
-            let full_w = self.default_win_w();
-            let win_h = self.win_h();
-            let center_y = BAR_H + ((self.h - BAR_H - DOCK_H - DOCK_MARGIN - win_h) / 2).max(14);
+            let bar = self.sc(BAR_H).min(76);
+            let bottom = self.dock_rect().1;
+            let half_w = ((self.w - 30) / 2).max(420).min(self.w - 20);
+            let full_w = self.default_win_w().min(self.w - 20);
+            let win_h = self.win_h().min((bottom - bar - 20).max(TITLE_H));
+            let center_y = bar + (bottom - bar - win_h) / 2;
             let w = &mut self.windows[i];
             w.maximized = false;
             w.h = win_h;
@@ -389,7 +401,7 @@ impl Desk {
                 2 => self.w - half_w - 10,
                 _ => (self.w - full_w) / 2,
             };
-            w.y = center_y.clamp(BAR_H + 10, (self.h - DOCK_H - DOCK_MARGIN - win_h).max(BAR_H + 10));
+            w.y = center_y;
         }
     }
     fn open(&mut self, i: usize) {
@@ -842,16 +854,15 @@ impl Desk {
                         } else if hit(rows.resolution, rows.height) {
                             let n = self.mode_count.min(4) + 1;
                             let Some(col) = column((w.w - 40) / n as i32, 6, n) else { return };
-                            if col == 0 {
-                                self.vol.pref_w = 0;
-                                self.vol.pref_h = 0;
-                            } else {
-                                let (mw, mh) = self.modes[col - 1];
+                            let (mw, mh) = if col == 0 { (0, 0) } else { self.modes[col - 1] };
+                            if self.store.save_display(mw, mh) {
                                 self.vol.pref_w = mw;
                                 self.vol.pref_h = mh;
+                                log("RES\n");
+                            } else {
+                                self.notice.set("Resolution was not saved. Check storage in Files.");
+                                self.raise(7);
                             }
-                            let _ = self.store.save_display(self.vol.pref_w, self.vol.pref_h);
-                            log("RES\n");
                         }
                     }
                     4 if b >= 94 && row < 10 => {

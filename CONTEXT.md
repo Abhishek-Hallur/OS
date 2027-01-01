@@ -10,6 +10,10 @@ Completed the handoff policy update in the user-level Codex instructions and thi
 
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
+## Team integration after 2cc4069
+
+The latest work protects newer LUMA-FS signatures, reports failed display saves, adjusts scaled window placement and tests displayed scale rather than the requested setting. New recovery checks exercise denied writes. Python syntax and whitespace checks passed. See .github/workflows/guest.yml for serial remote Windows builds and headless VM checks. Check the matching Actions run before assuming any runtime test passed. Do not restart heavy laptop workloads. The historical results below do not certify the new revision.
+
 ## Storage review on branch review
 
 Review completed for integration into main. Local main (1149304) and origin/main (4612651) were both ancestors of review. Keep branch history intact. Python syntax and diff checks passed. No build or VM was restarted after the heat warning. Keep heavy tests paused pending cooling. No Colab job was launched. The Windows build and QEMU TCG tests use CPU resources.

@@ -90,9 +90,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     let store = storage::Storage::new(&mut screen.pool);
     let mut ui = desk::Desk::new(screen.ram, store, w as i32, h as i32);
     ui.set_modes(&screen.modes[..screen.mode_count]);
-    log("UI_SCALE ");
-    hal::log_usize(ui.effective_scale());
-    log("\n");
+    let mut presented_scale = 0;
     let mut dirty = true;
     let mut second = 0;
     let mut first = true;
@@ -137,6 +135,13 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         if dirty {
             ui.draw(&mut canvas);
             canvas.show(&mut screen, 0, 0, w as i32, h as i32);
+            // Report the canvas actually copied to the screen, not a requested setting.
+            if canvas.scale_pct != presented_scale {
+                presented_scale = canvas.scale_pct;
+                log("UI_SCALE ");
+                hal::log_usize(presented_scale);
+                log("\n");
+            }
             if first {
                 log("FRAME\n");
                 first = false

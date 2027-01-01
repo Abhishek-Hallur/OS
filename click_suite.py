@@ -2,6 +2,7 @@ import subprocess as sp
 import time
 import os
 import sys
+import atexit
 from pathlib import Path
 from PIL import Image, ImageChops
 
@@ -64,7 +65,17 @@ args = [
 ]
 p = sp.Popen(args, stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.PIPE,
              creationflags=sp.BELOW_NORMAL_PRIORITY_CLASS)
-assert wait_for(log, 'FRAME', 0, 18), 'Boot timeout'
+@atexit.register
+def stop_guest():
+    if p.poll() is None:
+        p.kill()
+        p.wait()
+
+if not wait_for(log, 'FRAME', 0, 18):
+    raise RuntimeError('Boot timeout')
+boot = log.read_text()
+if f'GOP {W}x{H} ' not in boot or 'UI_SCALE 100' not in boot.splitlines():
+    raise RuntimeError('Click suite requires 1920x1080 at 100%')
 time.sleep(0.3)
 
 cur = (W // 2, H // 2)
@@ -174,10 +185,20 @@ n0 = len(log.read_text(errors='ignore'))
 # At the lower scroll limit the scale row is 114px above the window bottom.
 cur = move_to(p, cur, (sx + 800, sy + 560 - 114))
 click(p)
-ok_scale = wait_for(log, 'SCALE', n0, 4)
+ok_scale = wait_for(log, 'UI_SCALE 200\n', n0, 4)
 results.append(('app_btn_settings_200pct', ok_scale))
 time.sleep(0.35)
 dump(p, 'scale-200-v2')
+
+# The green control's center is 66px right and 24px below the window origin.
+# At 200% the header occupies 76px. Both clicks must reach the window.
+if ok_scale:
+    for action, origin in [('MAXIMIZED', (40, 88)), ('RESTORED', (12, 86))]:
+        n0 = len(log.read_text(errors='ignore'))
+        cur = move_to(p, cur, (origin[0] + 66, origin[1] + 24))
+        click(p)
+        ok = wait_for(log, f'WINDOW_{action}\n', n0, 4)
+        results.append((f'window_{action.lower()}_200pct', ok))
 
 p.stdin.write(b'quit\n'); p.stdin.flush()
 p.wait(5)

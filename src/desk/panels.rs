@@ -61,7 +61,7 @@ impl Desk {
     fn quick_rect(&self) -> (i32, i32, i32, i32) {
         let pw = 380;
         let px = (self.w - pw - 12).max(12);
-        (px, BAR_H + 8, pw, 364)
+        (px, self.sc(BAR_H).min(76) + 8, pw, 364)
     }
     fn menu_rect(&self) -> (i32, i32, i32, i32) {
         let bar_h = self.sc(BAR_H).min(76);

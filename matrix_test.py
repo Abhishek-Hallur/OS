@@ -60,7 +60,7 @@ def check_layout_fit(w, h, sc):
     dh = icon + max(16, pad * 2)
     dw = 11 * step + pad * 2
     if dw > w - 8:
-        return False, f'dock_overflow({dw}>{w})'
+        return False, f'dock_overflow({dw}>{w - 8})'
     usable_h = h - bar_h - dh - 14
     if usable_h < 300:
         return False, f'short_workspace({usable_h}px)'
@@ -181,6 +181,11 @@ def exercise(p, log, mode, w, h, sc):
 
 resolutions = [(1024, 768), (1280, 720), (1280, 800), (1920, 1080)]
 scales = [100, 125, 150, 200]
+known_limits = {
+    (1024, 768, 200): 'header_overlap',
+    (1280, 720, 200): 'dock_overflow',
+    (1280, 800, 200): 'dock_overflow',
+}
 
 print(f'{"Resolution":<12} {"Scale":<6} {"Layout":<26} {"QEMU Click":<12} {"Result"}')
 print('-' * 72)
@@ -190,7 +195,9 @@ for (w, h) in resolutions:
     for sc in scales:
         fits, reason = check_layout_fit(w, h, sc)
         if not fits:
-            status = 'UNSUPPORTED'
+            # A newly broken row is a regression, even if the guest never boots.
+            expected = known_limits.get((w, h, sc))
+            status = 'UNSUPPORTED' if reason.partition('(')[0] == expected else 'FAIL'
             qtxt = 'skipped'
         else:
             qemu_ok, qtxt = boot_and_click(mode, w, h, sc)
