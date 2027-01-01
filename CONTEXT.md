@@ -12,7 +12,21 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Team integration after 2cc4069
 
-### Latest verified local checkpoint (Milestone 2 — Ring-3 Static ELF64 Loader, `SYSCALL`/`SYSRET`, `access_ok`, & ~46 `musl` Syscalls, unpushed on `main` over M1)
+### Latest verified local checkpoint (Milestone 3a — Legacy `virtio-net` PCI/Virtqueue Driver + `smoltcp` Offline Networking, unpushed on `main` over M2)
+- **`virtio-net` legacy PCI/virtqueue driver (`src/virtio_net.rs`, `src/main.rs`):**
+  - Implemented bus-0 PCI scan (`dev 0..32`, `fn 0`) for `0x1AF4:0x1000` (compatible with both `pc` and `q35`), enabling bus master + I/O space (`cmd | 5`), resetting device, setting `ACKNOWLEDGE | DRIVER`, negotiating `VIRTIO_NET_F_MAC` (bit 5) and `VIRTIO_NET_F_STATUS` (bit 16) only (explicitly clearing `MRG_RXBUF` and `VERSION_1` for fixed 10-byte legacy `VirtioNetHdr`), setting up RX queue `0` and TX queue `1` with bounded `16` × 2048-byte DMA buffers (`88 KiB <= 128 KiB` total DMA for `-m 96`), setting `DRIVER_OK`, reading 6-byte MAC (`VIRTIO_NET mac=...`), and enforcing BSP-only PIO (`(__cpuid(1).ebx >> 24) == 0`).
+  - Implemented `smoltcp::phy::Device` (`VirtioRxToken` / `VirtioTxToken`, `Medium::Ethernet`, `max_transmission_unit = 1500`) with zero-alias field splitting, immediate RX descriptor re-posting, and ARP-reply tracking.
+- **`smoltcp` integration & `-nic none` fallback (`src/net.rs`, `Cargo.toml`):**
+  - Added `"socket-dhcpv4"` feature to `smoltcp` in `Cargo.toml` (preserving `Cargo.lock`).
+  - Wired `net::init(&mut screen.pool)` on BSP: gracefully falls back to `Loopback` mode under `-nic none` (preserving `CHECKSUM`, `ECHO`, `SMOLTCP_OK`, and `AP1_WORK` on `AP1` with zero `VirtioNet` PIO access from `AP1`).
+  - When `VirtioNet` is attached against offline QEMU SLIRP (`-netdev user,id=net0,restrict=on`): completes DHCPv4 (`10.0.2.15/24`, gw `10.0.2.2`, dns `10.0.2.3` -> `NET_DHCP_OK`), resolves ARP neighbor for `10.0.2.2` over real virtqueues (`NET_ARP_OK`), executes real `virtio-net` TCP + UDP wire exchange plus `smoltcp` loopback exchange (`NET_UDP_TCP_OK`), and exposes clean status/MAC/IP/gateway/DNS/packet getters for M3b's `Network` UI (while preserving existing `net` APIs for `src/desk.rs`).
+- **Offline QEMU verification (`net_test.py`):**
+  - Created `net_test.py` booting `out/Luma-0.3.iso` with disposable `out/test-<uuid>.lfs` volume and `-netdev user,id=net0,restrict=on -device virtio-net-pci,netdev=net0,disable-modern=on,addr=07.0,mac=52:54:00:12:34:56` (zero external network access).
+  - Verified **`VIRTIO_NET`**, **`52:54:00:12:34:56`**, **`NET_DHCP_OK`**, **`NET_ARP_OK`**, **`NET_UDP_TCP_OK`**, **`FRAME`**, **`TIMER`**, and zero `PANIC`/`PAGE_FAULT`/`!`.
+- **Verified M3a gates (exit `0`):** `build.py` (`EFI 4,016,128`, `ISO 8,437,760`), `verify.py` (`c4f3d7196c4bd8b087b0350506e58603b50f812933b076b1d00859b92f20307f`), `net_test.py`, `vm.py small test` (`96 MiB`), `vm.py smp test` (`2 CPUs`, `AP1_WORK` × 4), `build.py isolation` (`EFI 5,075,968`), `vm.py isolation`.
+- **Remaining scope:** M3b (full ring-3 GUI migration over `src/display_proto.rs`; Writer remains **edit engine isolated, UI still in kernel**), and M4 (Writer `Ctrl+Z`/`Ctrl+Y`/`Ctrl+S` keystroke E2E test + CI).
+
+### Earlier verified local checkpoint (Milestone 2 — Ring-3 Static ELF64 Loader, `SYSCALL`/`SYSRET`, `access_ok`, & ~46 `musl` Syscalls, unpushed on `main` over M1)
 - **`vmm` expansion (`src/vmm.rs`, `src/main.rs`):** Expanded physical frame allocator capacity dynamically (`2048` frames = 8 MiB on `< 128 MiB` RAM / `-m 96`, `4096` frames = 16 MiB on `>= 128 MiB` RAM), preserving `VMM_INIT`, `VMM_OK`, zero-on-alloc/wipe-on-free, and zero-leak guarantees across full exhaustion.
 - **Static ELF64 loader & page-table cloning (`src/elf.rs`, `src/process.rs`):**
   - Retained `elf::parse` (`ELF_OK`) and added `ElfProcess` + `load_elf(data, argv, envp)` cloning shared kernel `TABLES` (`PDPT[0..4]`, `PD`, and kernel-split `PT`) into private `vmm` frames before splitting 2 MiB pages (never mutating `TABLES` in place).

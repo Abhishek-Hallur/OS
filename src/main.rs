@@ -23,6 +23,7 @@ mod services;
 mod smp;
 mod storage;
 mod task;
+mod virtio_net;
 mod vm;
 mod vmm;
 use core::arch::asm;
@@ -110,6 +111,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         );
         log("USER_OK\n");
     }
+    net::init(&mut screen.pool);
     net::test();
     smp::start(screen.trampoline);
     net::submit();
