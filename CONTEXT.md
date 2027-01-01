@@ -12,6 +12,14 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Resumed after Antigravity
 
+Extended file_preview_test.py passed again on the same ISO. Equivalent PSV and CSV tables were pixel-identical inside the preview, and a Markdown heading differed from the same source renamed to plain text. Added this regression to validate.py. No new guest code since 0a7e1a2.
+
+Local build at 0a7e1a2 verified by verify.py, ISO SHA256 `49d88d9758dc2984c83ccf36a76f71da74bf7f5857087f137dc52e8c4e8fa94f`. New file_preview_test.py passed on a single-CPU, 192 MiB offline QEMU VM with disposable disk. CSV and plain previews differed by 25.58% of the inspected pixels. Player opened a valid PBM and Writer opened an incomplete one. Capture in ignored out/preview-csv.png. No physical hardware tests.
+
+Run 53180342169 on 4cb678a passed hosted build and validate.py (including SMP, ELF, FsV2, desktop parity, storage, networking and Writer). Separate display checks still pending. 0a7e1a2 queued. Do not transfer passing results to later revisions.
+
+0a7e1a2 pushed to review. The follow-up passed an offline single-job Cargo check with user_probe using the existing Cargo cache. New GUI loader rollback probe, clipboard checks, PBM default opening and Files previews await run 53181408731. GitHub main remains e535859 until acceptance. No host installation or changes to saved VM.
+
 Candidate 4cb678a pushed to review. Hosted run 53180342169 built the media and started acceptance. Local follow-up adds CSV and pipe-delimited table previews, Markdown headings (tabs unsupported by current text storage), GUI allocation rollback and clipboard checks. All three preview unit tests passed and app_files compiled. The follow-up kernel needs a new build. Keep the saved VirtualBox session untouched.
 
 First checkpoint after repairs. Earlier out/check-03.log ended at child wait assertion 77. Fixed premature reaping, separated PID and status checks, forced a real child fault load. Single-job isolation build succeeded. elf_posix_test.py --smp 1 and --smp 2 passed on that intermediate binary (out/resume-elf.log, out/resume-smp.log). This is a freestanding Rust ELF probe, not a linked musl program. Remaining edits to SMP, FsV2, GUI and probes require a clean CI build and VM acceptance.
