@@ -16,6 +16,8 @@ mod ipc;
 mod linux;
 mod media;
 mod net;
+#[path = "../apps/gui_sdk/palette.rs"]
+mod palette;
 mod process;
 mod sched;
 mod segments;

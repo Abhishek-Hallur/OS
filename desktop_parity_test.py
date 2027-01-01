@@ -313,6 +313,15 @@ def run_desktop_parity_suite(luma_iso: Path, disk_path: Path, timeout_sec: float
         vm.keys("e c h o spc h e l l o ret")
         expected = vm.dump("term-manual").crop(output)
         assert im_term_after.tobytes() == expected.tobytes(), "Pasted output differs from typed hello"
+        # The toolbar and keyboard use different event permissions. Exercise both.
+        vm.keys("e c h o spc")
+        before_click = len(vm.read_log())
+        vm.click_at(tx + 818, ty + 70)
+        vm.wait_for("CLIPBOARD_OK\n", offset=before_click, timeout=6.0)
+        vm.key("ret")
+        assert vm.dump("term-button").crop(output).tobytes() == expected.tobytes(), (
+            "Terminal Paste button differs from Ctrl+V"
+        )
 
         vm.key("f12")
         vm.wait_for("Search\n", timeout=6.0)

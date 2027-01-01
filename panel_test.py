@@ -21,6 +21,7 @@ def test(send,present_key):
     keys('ctrl-g')
     menu=capture('menu')
     keys('6')
+    keys('1')
     quick=capture('controls')
     keys('4 5 2')
     night=capture('night-controls')

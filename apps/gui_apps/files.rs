@@ -19,13 +19,13 @@ impl GuiApp for FilesApp {
         let dark = snap.theme == 1;
         let accent = theme_accent(snap.theme, dark);
         let (c, sub) = if dark {
-            (0xf2f5fc, 0x9ba9c6)
+            (crate::sdk::palette::TEXT, crate::sdk::palette::SECONDARY)
         } else {
             (0x172038, 0x5b6a88)
         };
-        let soft = if dark { 0x222c47 } else { 0xe9eef9 };
-        let card = if dark { 0x1a2238 } else { 0xfefeff };
-        let active = if dark { 0x2f4884 } else { 0xdbe7ff };
+        let soft = if dark { crate::sdk::palette::CARD } else { 0xe9eef9 };
+        let card = if dark { crate::sdk::palette::FIELD } else { 0xfefeff };
+        let active = if dark { crate::sdk::palette::SELECTED } else { 0xdbe7ff };
         let sc = g.scale_pct as i32;
         let s = |v: i32| (v * sc + 50) / 100;
         let w = snap.win_w;
@@ -47,7 +47,7 @@ impl GuiApp for FilesApp {
         let new_lbl = "+  New file";
         let new_w = g.text_width(new_lbl, 0) + s(24);
         if !want_trash {
-            g.button(new_x, bar_y, new_w, btn_h, 9, new_lbl, 0x3864e6, 256, WHITE, 0x8fb4ff, 95);
+            g.button(new_x, bar_y, new_w, btn_h, 9, new_lbl, crate::sdk::palette::PRIMARY, 256, WHITE, crate::sdk::palette::ACCENT, 95);
         }
         let used_count = snap.files.iter().filter(|f| f.name_len > 0).count();
         let slot_info = fmt::<64>(format_args!(
@@ -296,10 +296,10 @@ impl GuiApp for FilesApp {
                 ab_h,
                 10,
                 "Apply",
-                0x3864e6,
+                crate::sdk::palette::PRIMARY,
                 256,
                 WHITE,
-                0x8fb4ff,
+                crate::sdk::palette::ACCENT,
                 95,
             );
         } else if selected {

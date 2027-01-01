@@ -56,7 +56,7 @@ pub fn theme_accent(theme: u8, dark: bool) -> u32 {
     match (theme, dark) {
         (2, false) => 0x1c7c85,
         (2, true) => 0x5dd4c7,
-        (_, true) => 0x8bb4ff,
+        (_, true) => crate::sdk::palette::ACCENT,
         _ => 0x3458c9,
     }
 }
@@ -65,9 +65,9 @@ pub fn client_bg(app_id: u8, theme: u8) -> u32 {
     let dark = theme == 1 || app_id == 2;
     if dark {
         if app_id == 2 {
-            0x101524
+            crate::sdk::palette::TERMINAL
         } else {
-            0x161c30
+            crate::sdk::palette::WINDOW
         }
     } else {
         0xf7f9fe

@@ -47,10 +47,8 @@ def run_cargo(cmd: list[str], env: dict[str, str]) -> None:
             missing_markers = (
                 'no matching package named',
                 'failed to select a version',
-                '.crate',
-                'not found in',
-                'cache',
-                'offline',
+                'attempting to make an http request, but --offline was specified',
+                'failed to download',
             )
             if any(m in err.lower() for m in missing_markers):
                 detail = next(

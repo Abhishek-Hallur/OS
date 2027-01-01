@@ -18,11 +18,11 @@ impl GuiApp for AlertsApp {
         let dark = snap.theme == 1;
         let accent = theme_accent(snap.theme, dark);
         let (c, sub) = if dark {
-            (0xf2f5fc, 0x9ba9c6)
+            (crate::sdk::palette::TEXT, crate::sdk::palette::SECONDARY)
         } else {
             (0x172038, 0x5b6a88)
         };
-        let card_bg = if dark { 0x1f2842 } else { 0xedf1fa };
+        let card_bg = if dark { crate::sdk::palette::CARD } else { 0xedf1fa };
         let w = snap.win_w;
         let win_h = snap.win_h;
         let sc = g.scale_pct as i32;
@@ -56,7 +56,7 @@ impl GuiApp for AlertsApp {
             if v + s(48) > client_h - 14 {
                 break;
             }
-            let blue = 0x3b66e8u32;
+            let blue = crate::sdk::palette::PRIMARY;
             g.card(18, v, w - 36, s(48), 12, blue, 26, blue, 52);
             g.rect(34, v + s(20), 8, 8, 4, blue, 256);
             let ns = snap.notice_str(k);

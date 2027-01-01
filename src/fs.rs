@@ -87,7 +87,7 @@ impl Volume {
             installed: [true; 2],
             large: false,
             reduced: false,
-            theme: 0,
+            theme: 1,
             ui_scale: 0,
             pref_w: 0,
             pref_h: 0,

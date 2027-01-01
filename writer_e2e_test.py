@@ -264,7 +264,7 @@ def main() -> int:
         assert commit_count >= 1, phase1_mid
 
         vm.screendump(ppm_phase1)
-        verify_ink(ppm_phase1, 1, "abc", light_bg=True)
+        verify_ink(ppm_phase1, 1, "abc", light_bg=False)
         phase1_trace = vm.close()
         vm = None
         for bad in BAD_MARKERS:

@@ -11,23 +11,6 @@ use sdk::{run_app, GuiApp};
 #[derive(Default)]
 struct WriterApp;
 
-impl WriterApp {
-    fn toolbar_rects(w: i32, sc: i32) -> [(i32, i32, i32, &'static str); 5] {
-        let s = |v: i32| (v * sc + 50) / 100;
-        let bw = s(48);
-        let gap = s(5);
-        let labels = ["Undo", "Redo", "Copy", "Paste", "Save"];
-        let total = 5 * bw + 4 * gap;
-        let mut x0 = (w - total - 18).max(160);
-        let mut out = [(0, 0, 0, ""); 5];
-        for i in 0..5 {
-            out[i] = (x0, bw, s(24), labels[i]);
-            x0 += bw + gap;
-        }
-        out
-    }
-}
-
 impl GuiApp for WriterApp {
     const APP_ID: u8 = 1;
 
@@ -35,11 +18,11 @@ impl GuiApp for WriterApp {
         let dark = snap.theme == 1;
         let accent = theme_accent(snap.theme, dark);
         let (c, sub) = if dark {
-            (0xf2f5fc, 0x9ba9c6)
+            (crate::sdk::palette::TEXT, crate::sdk::palette::SECONDARY)
         } else {
             (0x172038, 0x5b6a88)
         };
-        let soft = if dark { 0x222c47 } else { 0xe9eef9 };
+        let soft = if dark { crate::sdk::palette::CARD } else { 0xe9eef9 };
         let w = snap.win_w;
         let win_h = snap.win_h;
         let sc = g.scale_pct as i32;
@@ -56,7 +39,7 @@ impl GuiApp for WriterApp {
 
         // Compact clickable toolbar on the right of the header strip (keeps (24, 52) text origin untouched!)
         if w >= 360 {
-            let btns = Self::toolbar_rects(w, sc);
+            let btns = sdk::toolbar::writer(w, sc);
             let title_end = a + g.text_width(f.name_str(), 1) + 12;
             for (bx, bw, bh, lbl) in btns {
                 if bx >= title_end {
@@ -68,7 +51,7 @@ impl GuiApp for WriterApp {
                         bh,
                         7,
                         lbl,
-                        if is_save { accent } else { soft },
+                        if is_save { crate::sdk::palette::PRIMARY } else { soft },
                         256,
                         if is_save { WHITE } else { c },
                         sub,
@@ -238,7 +221,7 @@ impl GuiApp for WriterApp {
         let cy = b - TITLE_H;
         let sc = snap.scale_pct.max(100) as i32;
         let s = |v: i32| (v * sc + 50) / 100;
-        let btns = Self::toolbar_rects(snap.win_w, sc);
+        let btns = sdk::toolbar::writer(snap.win_w, sc);
         let doc = &snap.files[(snap.doc as usize).min(7)];
         let title_end = 24 + atlas_text_width(doc.name_str(), 1) + 12;
         if snap.win_w >= 360 {

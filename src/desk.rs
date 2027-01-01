@@ -274,7 +274,7 @@ impl Desk {
         match (self.vol.theme, dark) {
             (2, false) => 0x1c7c85,
             (2, true) => 0x5dd4c7,
-            (_, true) => 0x8bb4ff,
+            (_, true) => crate::palette::ACCENT,
             _ => 0x3458c9,
         }
     }
@@ -1929,7 +1929,7 @@ impl Desk {
     pub fn clock(&self, g: &mut Canvas) {
         g.scale_pct = self.effective_scale();
         let (cx, cy, cw, ch) = self.clock_rect();
-        g.border_rect(cx, cy, cw, ch, 9, 0x202a46, 195, 0xffffff, 34);
+        g.border_rect(cx, cy, cw, ch, 9, crate::palette::CHROME, 195, 0xffffff, 34);
         let t = ticks();
         let s = fmt(format_args!("{:02}:{:02}", t / 6000 % 100, t / 100 % 60));
         let tw = Canvas::text_width_scaled(s.str(), 0, g.scale_pct);
@@ -1992,7 +1992,7 @@ impl Desk {
             let win_h = self.win_height(top_win);
             let dark = self.vol.theme == 1 || top_win == 2;
             let bg = if dark {
-                if top_win == 2 { 0x101524 } else { 0x161c30 }
+                if top_win == 2 { crate::palette::TERMINAL } else { crate::palette::WINDOW }
             } else {
                 0xf7f9fe
             };
@@ -2043,9 +2043,9 @@ impl Desk {
             let accent = self.theme_accent(dark);
             let (bg, c, sub, stroke, stroke_a) = if dark {
                 (
-                    if i == 2 { 0x101524 } else { 0x161c30 },
-                    0xf2f5fc,
-                    0x9ba9c6,
+                    if i == 2 { crate::palette::TERMINAL } else { crate::palette::WINDOW },
+                    crate::palette::TEXT,
+                    crate::palette::SECONDARY,
                     if focused { accent } else { 0xffffff },
                     if focused { 108 } else { 32 },
                 )
@@ -2061,7 +2061,7 @@ impl Desk {
             g.shadow(x, y, w, win_h, 18);
             ui::card(g, x, y, w, win_h, 18, bg, 256, stroke, stroke_a);
             // Titlebar surface band
-            let title_bg = if dark { 0x1d253d } else { 0xeef2fb };
+            let title_bg = if dark { crate::palette::TITLE } else { 0xeef2fb };
             g.rect(x + 1, y + 1, w - 2, TITLE_H - 1, 17, title_bg, if focused { 245 } else { 180 });
             // Square off bottom corners of titlebar tint cleanly
             g.rect(x + 1, y + TITLE_H - 16, w - 2, 16, 0, title_bg, if focused { 245 } else { 180 });
@@ -2099,7 +2099,7 @@ impl Desk {
                 y + (TITLE_H - tag_h) / 2,
                 tag_h,
                 desk_tag,
-                if dark { 0x28324f } else { 0xe2e8f6 },
+                if dark { crate::palette::CARD } else { 0xe2e8f6 },
                 220,
                 sub,
                 sub,
@@ -2114,7 +2114,7 @@ impl Desk {
             if let Some((px, py, pw, ph)) =
                 compositor::snap_preview_rect(preview, self.w, self.sc(BAR_H).min(76), self.dock_rect().1)
             {
-                g.border_rect(px, py, pw, ph, 16, 0x4b7ec9, 44, 0x9ec0ff, 210);
+                g.border_rect(px, py, pw, ph, 16, 0x4b7ec9, 44, crate::palette::ACCENT, 210);
             }
         }
         // Floating centered glass dock
@@ -2122,7 +2122,7 @@ impl Desk {
         let (d_step, d_pad, d_icon, _) = self.dock_metrics();
         let d_rad = (dh / 3).clamp(14, 30);
         g.shadow(dx, dy, dw, dh, d_rad);
-        g.glass(dx, dy, dw, dh, d_rad, 0x141b30, 174);
+        g.glass(dx, dy, dw, dh, d_rad, crate::palette::CHROME, 174);
         for i in 0..11 {
             let slot_x = dx + d_pad + i as i32 * d_step;
             let ix = slot_x + (d_step - d_icon) / 2;
@@ -2138,7 +2138,7 @@ impl Desk {
                 let tx = (ix + d_icon / 2 - lw / 2).clamp(8, self.w - lw - 8);
                 let ty = dy - self.sc(40);
                 g.shadow(tx, ty, lw, self.sc(30), 10);
-                g.border_rect(tx, ty, lw, self.sc(30), 10, 0x12182b, 238, 0xffffff, 44);
+                g.border_rect(tx, ty, lw, self.sc(30), 10, crate::palette::CHROME, 238, 0xffffff, 44);
                 g.text(tx + 12, ty + 6, label.str(), 0, WHITE);
             }
             let iy = if hovered && !self.vol.reduced {
@@ -2156,7 +2156,7 @@ impl Desk {
                     ind_w,
                     4,
                     2,
-                    if active { 0x90beff } else { 0xd0d9ef },
+                    if active { crate::palette::ACCENT } else { 0xd0d9ef },
                     256,
                 );
             } else if self.windows[i].minimized {
@@ -2175,7 +2175,7 @@ impl Desk {
             if let Ok(lbl) = core::str::from_utf8(&name[..name_len]) {
                 let pw = (Canvas::text_width_scaled(lbl, 0, g.scale_pct) + 24).clamp(64, 176);
                 let ph = self.sc(28);
-                g.border_rect(cur_x + 8, cur_y + 8, pw, ph, 8, 0x1b2744, 235, 0x9ec0ff, 210);
+                g.border_rect(cur_x + 8, cur_y + 8, pw, ph, 8, crate::palette::SELECTED, 235, crate::palette::ACCENT, 210);
                 g.text(cur_x + 18, cur_y + 12, lbl, 0, WHITE);
             }
         }

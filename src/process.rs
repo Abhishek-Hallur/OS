@@ -1,6 +1,8 @@
 //! Fixed-capacity, synchronous process runner. Only the bundled PE files
 //! can be launched. Each gets its own page tables, image, stack and mailboxes.
 extern crate alloc;
+#[path = "../apps/gui_sdk/toolbar.rs"]
+mod toolbar;
 use crate::{
     fs::Text,
     hal::{log, Pool},
@@ -785,11 +787,13 @@ pub fn run_gui(
         snap.vmm_total = (vmm_used + vmm_free) as u32;
         use crate::display_proto::{EVENT_CLICK, EVENT_KEY};
         let clipboard_app = matches!(app_id, 0 | 1 | 2 | 10);
-        let copy = clipboard_app && ((snap.event_kind == EVENT_KEY
-            && matches!(snap.event_a, 3 | 24))
-            || (snap.event_kind == EVENT_CLICK && matches!(app_id, 1 | 2)));
-        let paste = clipboard_app && ((snap.event_kind == EVENT_KEY && snap.event_a == 22)
-            || (snap.event_kind == EVENT_CLICK && app_id == 1));
+        let (copy, paste) = match snap.event_kind {
+            EVENT_KEY if clipboard_app => (matches!(snap.event_a, 3 | 24), snap.event_a == 22),
+            EVENT_CLICK => toolbar::clipboard_hit(
+                app_id, snap.win_w, snap.scale_pct.max(100) as i32, snap.event_a, snap.event_b,
+            ),
+            _ => (false, false),
+        };
         snap.clip_seq = if copy || paste { CLIP_SEQ } else { 0 };
         snap.clip_len = if paste { CLIP_LEN as u32 } else { 0 };
 

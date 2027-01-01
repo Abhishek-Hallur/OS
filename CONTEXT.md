@@ -12,6 +12,12 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Resumed after Antigravity
 
+Night desktop parity passed locally on the regular ISO. All 11 apps raised, keyboard and Terminal toolbar paste matched typed text, and snap, resize, drag-and-drop and damage assertions passed. The full hosted workflow is the remaining gate for main. An initial constant typo in Alerts was fixed, and build.py no longer misdiagnoses arbitrary compilation errors as offline cache misses.
+
+Night build passed UEFI verification. Local out/Luma-0.3.iso SHA256 `515718e6c2164167a028cf1bd19b2123c623dc1531b91ef25dd7c299ebe2bcee`. palette_test.py booted QEMU, confirmed default charcoal Files, switched to Daylight and restored Night. Inspected out/night-desktop.png and out/night-settings.png. The saved VirtualBox VM is still on its original image. Next run desktop parity on the new build and publish the review checkpoint.
+
+Priority change per user. Windows-inspired charcoal and blue Night is now the default for new volumes. Existing saved preferences remain intact. Shared palette in apps/gui_sdk/palette.rs, shared clipboard button geometry in toolbar.rs. Uncommitted and awaiting new build. Earlier candidate 4cb678a fully passed run 53180342169. Preview regression commit ebb5c42 is local.
+
 Extended file_preview_test.py passed again on the same ISO. Equivalent PSV and CSV tables were pixel-identical inside the preview, and a Markdown heading differed from the same source renamed to plain text. Added this regression to validate.py. No new guest code since 0a7e1a2.
 
 Local build at 0a7e1a2 verified by verify.py, ISO SHA256 `49d88d9758dc2984c83ccf36a76f71da74bf7f5857087f137dc52e8c4e8fa94f`. New file_preview_test.py passed on a single-CPU, 192 MiB offline QEMU VM with disposable disk. CSV and plain previews differed by 25.58% of the inspected pixels. Player opened a valid PBM and Writer opened an incomplete one. Capture in ignored out/preview-csv.png. No physical hardware tests.

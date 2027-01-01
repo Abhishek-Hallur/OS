@@ -302,7 +302,14 @@ fn sample_rgb(row: &[u8], x: usize) -> u32 {
 #[inline(always)]
 fn apply_theme(c: u32, theme: usize) -> u32 {
     match theme {
-        1 => mix(c, 0x080c16, 158),
+        1 => {
+            // Preserve the highlights of the original aurora, with a
+            // cooler blue gradient behind neutral charcoal windows.
+            let r = (c >> 16) & 255;
+            let g = (c >> 8) & 255;
+            let b = c & 255;
+            ((r * 3 / 8) << 16) | (((g * 3 + b) / 5) << 8) | (b * 3 / 4)
+        }
         2 => {
             let r = (c >> 16) & 255;
             let g = (c >> 8) & 255;

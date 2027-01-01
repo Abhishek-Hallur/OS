@@ -18,11 +18,11 @@ impl GuiApp for SoftwareApp {
         let dark = snap.theme == 1;
         let accent = theme_accent(snap.theme, dark);
         let (c, sub) = if dark {
-            (0xf2f5fc, 0x9ba9c6)
+            (crate::sdk::palette::TEXT, crate::sdk::palette::SECONDARY)
         } else {
             (0x172038, 0x5b6a88)
         };
-        let card_bg = if dark { 0x1f2842 } else { 0xedf1fa };
+        let card_bg = if dark { crate::sdk::palette::CARD } else { 0xedf1fa };
         let w = snap.win_w;
         let win_h = snap.win_h;
         let sc = g.scale_pct as i32;

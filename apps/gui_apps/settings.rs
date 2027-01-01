@@ -60,11 +60,11 @@ impl GuiApp for SettingsApp {
         let dark = snap.theme == 1;
         let accent = theme_accent(snap.theme, dark);
         let (c, sub) = if dark {
-            (0xf2f5fc, 0x9ba9c6)
+            (crate::sdk::palette::TEXT, crate::sdk::palette::SECONDARY)
         } else {
             (0x172038, 0x5b6a88)
         };
-        let card = if dark { 0x1f2842 } else { 0xedf1fa };
+        let card = if dark { crate::sdk::palette::CARD } else { 0xedf1fa };
         let x = 0;
         let y = -TITLE_H;
         let w = snap.win_w;
@@ -77,7 +77,7 @@ impl GuiApp for SettingsApp {
         let sc = g.scale_pct as i32;
         let s = |v: i32| (v * sc + 50) / 100;
         let visible = |vy: i32, vh: i32| vy >= top && vy + vh <= bot;
-        const BLUE: u32 = 0x3b66e8;
+        const BLUE: u32 = crate::sdk::palette::PRIMARY;
 
         if visible(oy + TITLE_H + 14, s(24)) {
             g.text(x + 24, oy + TITLE_H + 14, "Appearance", 2, c);
@@ -105,7 +105,7 @@ impl GuiApp for SettingsApp {
                     card_w - 28,
                     s(32),
                     8,
-                    [0x4c6ef5, 0x28294a, 0x2a8c8f][i],
+                    [0x4c6ef5, crate::sdk::palette::CARD, 0x2a8c8f][i],
                     256,
                 );
                 let lt = fmt::<32>(format_args!("{}   {}", i + 1, label));
@@ -192,7 +192,7 @@ impl GuiApp for SettingsApp {
                     if picked { BLUE } else { card },
                     256,
                     if picked { WHITE } else { c },
-                    if picked { 0x8fb4ff } else { sub },
+                    if picked { crate::sdk::palette::ACCENT } else { sub },
                     if picked { 130 } else { 30 },
                 );
             }
@@ -220,7 +220,7 @@ impl GuiApp for SettingsApp {
                     if picked { BLUE } else { card },
                     256,
                     if picked { WHITE } else { c },
-                    if picked { 0x8fb4ff } else { sub },
+                    if picked { crate::sdk::palette::ACCENT } else { sub },
                     if picked { 130 } else { 30 },
                 );
             }

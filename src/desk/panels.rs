@@ -2,7 +2,7 @@
 use super::*;
 const INK: u32 = 0x172038;
 const MUTED: u32 = 0x586684;
-const BLUE: u32 = 0x3b66e8;
+const BLUE: u32 = crate::palette::PRIMARY;
 const PALE: u32 = 0xe9eef9;
 pub(super) struct Inbox {
     entries: [Text<64>; 6],
@@ -130,13 +130,13 @@ impl Desk {
     pub(super) fn chrome(&self, g: &mut Canvas) {
         let sc = g.scale_pct.max(100);
         let bar_h = self.sc(BAR_H).min(76);
-        g.glass(0, 0, self.w, bar_h, 0, 0x0f1526, 196);
+        g.glass(0, 0, self.w, bar_h, 0, crate::palette::CHROME, 196);
         let mut lx = self.sc(18);
         for j in 0..3 {
             let bw = self.sc(4).max(3);
             let bh = self.sc(10 + j * 4);
             let by = (bar_h - self.sc(18)) / 2 + self.sc(8 - j * 4);
-            g.rect(lx + j * self.sc(6), by, bw, bh, 2, 0x9ec0ff, 256);
+            g.rect(lx + j * self.sc(6), by, bw, bh, 2, crate::palette::ACCENT, 256);
         }
         lx += self.sc(24);
         lx = g.text(lx, (bar_h - self.sc(24)) / 2, "Luma", 1, WHITE) + self.sc(16);
@@ -340,7 +340,7 @@ impl Desk {
         g.shadow(x, y, w, h, 20);
         let dark = self.vol.theme == 1;
         let (paper, c, sub, card, _stroke, _stroke_a) = if dark {
-            (0x161f36, WHITE, 0xa8b8d6, 0x222f4d, 0x8eaeff, 62)
+            (crate::palette::WINDOW, WHITE, crate::palette::SECONDARY, crate::palette::CARD, crate::palette::ACCENT, 62)
         } else {
             (0xf6f8fe, INK, MUTED, PALE, 0xffffff, 185)
         };
@@ -393,7 +393,7 @@ impl Desk {
                 badge_h, status, card, 256, sub, sub, 48);
 
             // Each swatch previews the theme's surface and highlight colors.
-            let swatches = [(0xf6f8fe, 0x3458c9), (0x161f36, 0x8bb4ff), (0xe2f6f4, 0x1c7c85)];
+            let swatches = [(0xf6f8fe, 0x3458c9), (crate::palette::WINDOW, crate::palette::ACCENT), (0xe2f6f4, 0x1c7c85)];
             for (i, label) in ["1  Daylight", "2  Night", "3  Lagoon"].iter().enumerate() {
                 let (a, b, width, height) = self.quick_target(i);
                 let picked = self.vol.theme == i;

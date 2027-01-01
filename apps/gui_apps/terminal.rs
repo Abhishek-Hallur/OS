@@ -11,30 +11,13 @@ use sdk::{run_app, GuiApp};
 #[derive(Default)]
 struct TerminalApp;
 
-impl TerminalApp {
-    fn toolbar_rects(w: i32, sc: i32) -> [(i32, i32, i32, &'static str); 3] {
-        let s = |v: i32| (v * sc + 50) / 100;
-        let bw = s(52);
-        let gap = s(6);
-        let labels = ["Copy", "Paste", "Clear"];
-        let total = 3 * bw + 2 * gap;
-        let mut x0 = (w - total - 18).max(160);
-        let mut out = [(0, 0, 0, ""); 3];
-        for i in 0..3 {
-            out[i] = (x0, bw, s(24), labels[i]);
-            x0 += bw + gap;
-        }
-        out
-    }
-}
-
 impl GuiApp for TerminalApp {
     const APP_ID: u8 = 2;
 
     fn paint(&mut self, snap: &GuiSnapshot, g: &mut Surface) {
         let accent = theme_accent(snap.theme, true);
-        let (c, sub) = (0xf2f5fc, 0x9ba9c6);
-        let soft = 0x222c47;
+        let (c, sub) = (crate::sdk::palette::TEXT, crate::sdk::palette::SECONDARY);
+        let soft = crate::sdk::palette::CARD;
         let w = snap.win_w;
         let win_h = snap.win_h;
         let sc = g.scale_pct as i32;
@@ -46,7 +29,7 @@ impl GuiApp for TerminalApp {
         let text_s = snap.output_str();
 
         g.text(a, b, "Luma shell", 1, accent);
-        let btns = Self::toolbar_rects(w, sc);
+        let btns = sdk::toolbar::terminal(w, sc);
         let title_end = a + g.text_width("Luma shell", 1) + 12;
         for (bx, bw, bh, lbl) in btns {
             if bx >= title_end {
@@ -77,7 +60,7 @@ impl GuiApp for TerminalApp {
         g.divider(18, foot_y - 10, w - 36, sub, 40);
         let run_w = s(54);
         let box_w = (w - 36 - run_w - 8).max(80);
-        g.card(18, foot_y - 4, box_w, 30, 8, 0x1a2238, 256, accent, 55);
+        g.card(18, foot_y - 4, box_w, 30, 8, crate::sdk::palette::FIELD, 256, accent, 55);
         let line = fmt::<96>(format_args!("> {}_", snap.cmd_str()));
         g.text(a + 4, foot_y + 1, g.fit(line.str(), box_w - 16), 0, 0x6ee7c0);
         g.button(
@@ -171,7 +154,7 @@ impl GuiApp for TerminalApp {
         let s = |v: i32| (v * sc + 50) / 100;
         let foot_y = (snap.win_h - TITLE_H) - s(38);
         if (10..10 + s(24)).contains(&cy) {
-            let btns = Self::toolbar_rects(snap.win_w, sc);
+            let btns = sdk::toolbar::terminal(snap.win_w, sc);
             let title_end = 24 + atlas_text_width("Luma shell", 1) + 12;
             for (idx, (bx, bw, _, _)) in btns.iter().enumerate() {
                 if *bx >= title_end && a >= *bx && a < *bx + *bw {

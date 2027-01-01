@@ -6,6 +6,10 @@ Luma is an original freestanding kernel and native desktop. The release image bo
 
 **VM-only development build.** The 11 built-in client views compile to separate ring-3 executables and run synchronously per event. The kernel owns the compositor, window controls, storage, and desktop state. Only bundled applications are trusted. User authentication, external internet access, and production sandboxing remain open. Keep sensitive data out of the VM.
 
+![Night desktop captured in QEMU](reports/night-desktop.png)
+
+New volumes start in **Night**. Press **Ctrl+K**, choose **1** for Daylight, **2** for Night or **3** for Lagoon, then press **Esc**. Existing volumes keep their saved choice.
+
 ### Files and Writer
 
 Create a file with **New file**, enter its name and press Enter. Open it to edit the source, then use F1 to return to Files. The desktop holds eight documents of up to 2,048 bytes each. It accepts printable ASCII and line feeds.
@@ -18,8 +22,6 @@ Create a file with **New file**, enter its name and press Enter. Open it to edit
 | Other names | Plain text. Renaming a file does not convert its contents. |
 
 No binary document import, spreadsheet calculations, rich document layout or external application installation is provided. The earlier ISO below predates the new previews.
-
-![Unmodified QEMU desktop capture](reports/desktop.png)
 
 ## Start
 
