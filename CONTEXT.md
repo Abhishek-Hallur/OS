@@ -12,6 +12,10 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Resumed after Antigravity
 
+Click suite now finds the three focused window controls instead of assuming a white background. All 12 QEMU pointer checks passed locally on the Night image, including 200% maximize and restore. This is a test-only change after e030afa. Check the newest review run, since a newer push can supersede a pending workflow.
+
+Latest review push e030afa includes all Night work and regression tests. Track [hosted run 53183197345](https://github.com/Abhishek-Hallur/OS/actions/runs/53183197345). Validate the exact head before fast-forwarding main. The older notes below describe intermediate states.
+
 Night desktop parity passed locally on the regular ISO. All 11 apps raised, keyboard and Terminal toolbar paste matched typed text, and snap, resize, drag-and-drop and damage assertions passed. The full hosted workflow is the remaining gate for main. An initial constant typo in Alerts was fixed, and build.py no longer misdiagnoses arbitrary compilation errors as offline cache misses.
 
 Night build passed UEFI verification. Local out/Luma-0.3.iso SHA256 `515718e6c2164167a028cf1bd19b2123c623dc1531b91ef25dd7c299ebe2bcee`. palette_test.py booted QEMU, confirmed default charcoal Files, switched to Daylight and restored Night. Inspected out/night-desktop.png and out/night-settings.png. The saved VirtualBox VM is still on its original image. Next run desktop parity on the new build and publish the review checkpoint.

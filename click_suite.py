@@ -95,17 +95,23 @@ ok_item = wait_for(log, 'Settings', n0, 4)
 results.append(('menu_item_settings', ok_item))
 time.sleep(0.25)
 
-# Measure Settings window position (default raised i=3 on 1920x1080)
-# win_w=920, win_h=560 -> w.x=500 + (3*53)%140 = 519? Compute dynamically from actual white pixels.
+def window_origin(image):
+    """Locate the focused control triplet independently of the window theme."""
+    pixels = image.load()
+    centers = []
+    for y in range(BAR_H, H // 2):
+        for x in range(24, W // 2):
+            if (pixels[x, y] == (255, 95, 87)
+                    and pixels[x + 21, y] == (254, 188, 46)
+                    and pixels[x + 42, y] == (40, 200, 64)):
+                centers.append((x, y))
+    if not centers:
+        raise AssertionError('No focused close/minimize/maximize controls found')
+    return tuple(round(sum(axis) / len(axis)) - 24 for axis in zip(*centers))
+
+
 im_set = dump(p, 'suite-settings')
-px = im_set.load()
-sx, sy = 500, 122
-for y in range(60, 400):
-    if px[960, y][0] > 225 and px[960, y][1] > 225:
-        sy = y; break
-for x in range(100, 960):
-    if px[x, sy + 80][0] > 225 and px[x, sy + 80][1] > 225:
-        sx = x; break
+sx, sy = window_origin(im_set)
 print(f'Detected Settings top-left: ({sx}, {sy})')
 
 # 2. Click Green dot (maximize: x = sx+66, y = sy+24)
@@ -159,14 +165,7 @@ results.append(('dock_icon_files', ok_dock_files))
 
 # 7. App button inside Files: click Trash T button
 im_files = dump(p, 'suite-files')
-fpx = im_files.load()
-fx, fy = 500, 200
-for y in range(60, 400):
-    if fpx[960, y][0] > 225:
-        fy = y; break
-for x in range(100, 960):
-    if fpx[x, fy + 80][0] > 225:
-        fx = x; break
+fx, fy = window_origin(im_files)
 cur = move_to(p, cur, (fx + 56, fy + 71))
 click(p)
 im_trash = dump(p, 'suite-files-trash')
