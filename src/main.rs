@@ -3,12 +3,15 @@
 mod block;
 mod codec;
 mod desk;
+mod display_proto;
+mod elf;
 mod fat;
 mod fs;
 mod gfx;
 mod hal;
 mod input;
 mod ipc;
+mod linux;
 mod media;
 mod net;
 mod process;
@@ -65,6 +68,9 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         ipc::tests();
         sched::tests();
         vmm::tests();
+        elf::tests();
+        linux::tests();
+        display_proto::tests();
         process::probe();
         assert!(process::run(0, "(12+4)*3").str() == "48");
         assert!(process::run(0, "8/0").str().starts_with("Invalid"));

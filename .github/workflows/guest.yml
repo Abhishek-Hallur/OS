@@ -2,6 +2,9 @@ name: Luma VM checks
 on:
   workflow_dispatch:
   push:
+    branches: [main, review]
+    paths: ['src/**', 'apps/**', 'seed/**', 'assets/**', '*.py', '.github/workflows/guest.yml']
+  pull_request:
     branches: [main]
     paths: ['src/**', 'apps/**', 'seed/**', 'assets/**', '*.py', '.github/workflows/guest.yml']
 permissions:

@@ -12,7 +12,17 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Team integration after 2cc4069
 
-### Latest verified local checkpoint (unpushed, on `main` over `e81c71d`)
+### Latest verified local checkpoint (unpushed, on `main` over `1c437c4`)
+- 7-point acceleration roadmap foundations wired and verified in QEMU `isolation` (exit `0`, `EFI 5109760 ISO 8437760`):
+  - **`src/elf.rs`:** Static ELF64 x86-64 validator & segment parser (W^X, bounds, alignment, non-overlap, entry check, `#[derive(Clone, Copy, PartialEq, Eq)]` on `Segment` and `#[derive(PartialEq, Eq)]` on `ElfImage`). Verified **`ELF_OK`**.
+  - **`src/linux.rs`:** Canonical Linux x86-64 syscall subset foundation (`SYS_GETPID`, `SYS_CLOCK_GETTIME`; unimplemented syscalls return `-ENOSYS`). Verified **`LINUX_ABI_OK`**.
+  - **`src/display_proto.rs`:** Bounded 128-byte userspace window/display IPC wire protocol (`CreateSurface`, `CommitDamage`, `InputKey`, `InputPointer`, `WinControl`, `CloseSurface`). Verified **`DISP_PROTO_OK`**.
+  - **`src/main.rs` & `vm.py`:** Wired `elf::tests()`, `linux::tests()`, and `display_proto::tests()` under `#[cfg(user_probe)]` and asserted their markers in `vm.py isolation`.
+  - **`ROADMAP.md` & `.github/workflows/guest.yml`:** Documented the 7-point strategy (CI-first, crate adoption, static ELF64+`musl`, virtio-only, Wine later, display IPC protocol, headless CI gates) and expanded workflow triggers to `push` on `[main, review]` and `pull_request` on `[main]`.
+- Verified `isolation` markers: `POOL_OK`, `POOL_REGIONS 9`, `SCHED_OK`, `VMM_INIT`, `VMM_OK`, `ROUNDTRIPS_512`, `CODEC_OK`, `VOLUME_UNIT_OK`, `FILE_COMMANDS_OK`, `IPC_OK`, `THREAD_REUSE_OK`, `THREAD_OK`, `ELF_OK`, `LINUX_ABI_OK`, `DISP_PROTO_OK`, 32× `PROBE_EXIT`, `SYSCALL_OK`, 3× `APP_STOP`, `FAULTS_CONTAINED`, `WRITER_STOP`, `WRITER_CRASH_SAFE`, 2× `CALC_EXIT`, 2× `WORDS_EXIT`, `USER_OK`.
+- Note: interactive `Ctrl+Z`/`Ctrl+Y`/`Ctrl+S` Writer keystroke E2E test is still pending. Not run in this short local check: normal `build.py`/`verify.py` (new modules are wired into `isolation`), `small test`, `smp test`, `q35`, `panels`, `storage_test.py`, `lifecycle_test.py`, `bench.py`, and full `validate.py`.
+
+### Earlier verified local checkpoint (`1c437c4`, unpushed, on `main` over `e81c71d`)
 - Built in parallel by two subagents with zero overlapping files; **0 compiler warnings**, **0 errors**.
 - **`src/vmm.rs` (Milestone 2 foundation):** Bounded zero-heap 4 MiB / 1024-frame physical allocator with `AtomicBool` spinlock (`LockGuard`), zero-on-alloc and zero-on-free wiping, contiguous allocation (`alloc_contiguous`), alignment/range/double-free rejection, and `stats()`. Verified in QEMU `isolation`: `VMM_INIT`, **`VMM_OK`** (zero leaks after full exhaustion and reclamation).
 - **`src/gfx.rs`:** Removed all 4 unused dead-code items (`Canvas::mask`, `Canvas::icon`, `Canvas::text_width`, `advance`), eliminating the remaining rustc warnings.
