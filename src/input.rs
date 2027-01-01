@@ -34,6 +34,7 @@ pub struct Input {
     h: i32,
     shift: bool,
     ctrl: bool,
+    alt: bool,
     packet: [u8; 3],
     n: usize,
 }
@@ -49,6 +50,7 @@ impl Input {
             h,
             shift: false,
             ctrl: false,
+            alt: false,
             packet: [0; 3],
             n: 0,
         }
@@ -81,6 +83,9 @@ impl Input {
         if k == 29 {
             self.ctrl = b < 128
         }
+        if k == 56 {
+            self.alt = b < 128
+        }
         if b >= 128 {
             return Some(0);
         }
@@ -89,7 +94,7 @@ impl Input {
         Some(match b {
             1 => 27,
             14 => 8,
-            15 => 9,
+            15 => if self.alt { 145 } else { 9 },
             28 => 13,
             57 => 32,
             59..=68 => 128 + b - 59,

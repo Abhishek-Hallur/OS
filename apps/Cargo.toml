@@ -20,8 +20,48 @@ name = "probe"
 path = "probe.rs"
 
 [[bin]]
-name = "gui_apps"
-path = "gui_apps/main.rs"
+name = "app_files"
+path = "gui_apps/files.rs"
+
+[[bin]]
+name = "app_writer"
+path = "gui_apps/writer.rs"
+
+[[bin]]
+name = "app_terminal"
+path = "gui_apps/terminal.rs"
+
+[[bin]]
+name = "app_settings"
+path = "gui_apps/settings.rs"
+
+[[bin]]
+name = "app_tasks"
+path = "gui_apps/tasks.rs"
+
+[[bin]]
+name = "app_software"
+path = "gui_apps/software.rs"
+
+[[bin]]
+name = "app_monitor"
+path = "gui_apps/monitor.rs"
+
+[[bin]]
+name = "app_alerts"
+path = "gui_apps/alerts.rs"
+
+[[bin]]
+name = "app_player"
+path = "gui_apps/player.rs"
+
+[[bin]]
+name = "app_network"
+path = "gui_apps/network.rs"
+
+[[bin]]
+name = "app_search"
+path = "gui_apps/search.rs"
 
 [profile.release]
 opt-level = "s"

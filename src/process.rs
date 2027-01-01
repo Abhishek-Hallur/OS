@@ -11,18 +11,29 @@ const NX: u64 = 1 << 63;
 const CALC: &[u8] = include_bytes!("../out/calc.exe");
 const WORDS: &[u8] = include_bytes!("../out/words.exe");
 const WRITER: &[u8] = include_bytes!("../out/writer.exe");
-const GUI_APPS: &[u8] = include_bytes!("../out/gui_apps.exe");
+const GUI_BINARIES: [&[u8]; 11] = [
+    include_bytes!("../out/app_files.exe"),
+    include_bytes!("../out/app_writer.exe"),
+    include_bytes!("../out/app_terminal.exe"),
+    include_bytes!("../out/app_settings.exe"),
+    include_bytes!("../out/app_tasks.exe"),
+    include_bytes!("../out/app_software.exe"),
+    include_bytes!("../out/app_monitor.exe"),
+    include_bytes!("../out/app_alerts.exe"),
+    include_bytes!("../out/app_player.exe"),
+    include_bytes!("../out/app_network.exe"),
+    include_bytes!("../out/app_search.exe"),
+];
 #[derive(Clone, Copy)]
 struct Process {
     root: usize,
     heap: usize,
     entry: usize,
     io: usize,
-    surf_pts: [usize; 4],
-    atlas_pt: usize,
 }
-static mut APPS: [Option<Process>; 4] = [None; 4];
-pub const MAX_CPUS: usize = 2;
+static mut APPS: [Option<Process>; 3] = [None; 3];
+pub use crate::sched::TaskAbi;
+pub use crate::segments::MAX_CPUS;
 
 #[repr(C, align(64))]
 pub struct CpuFrame {
@@ -35,7 +46,8 @@ pub struct CpuFrame {
     pub fs_base: u64,            // 32
     pub kernel_gs_base: u64,     // 40
     pub syscall_rsp: usize,      // 48
-    pub _pad: [u32; 2],          // 56..64
+    pub abi: u32,                // 56 (0=Kernel, 1=Pe, 2=Elf)
+    pub _pad: u32,               // 60..64
 }
 
 const _: () = assert!(core::mem::size_of::<CpuFrame>() == 64);
@@ -52,7 +64,8 @@ impl CpuFrame {
             fs_base: 0,
             kernel_gs_base: 0,
             syscall_rsp: 0,
-            _pad: [0; 2],
+            abi: 0,
+            _pad: 0,
         }
     }
 }
@@ -134,38 +147,265 @@ unsafe fn load(pool: &mut Pool, image: &[u8]) -> Option<Process> {
         return None;
     }
     let io = pool.alloc(10)?;
-    // calc, writer, and gui_apps consume directly mapped read-only argument bytes.
-    if image == CALC || image == WRITER || image == GUI_APPS {
+    // calc and writer consume directly mapped read-only argument bytes.
+    if image == CALC || image == WRITER {
         map(pt, 256, io as u64 | 5 | NX);
     }
     map(pt, 257, (io + 4096) as u64 | 7 | NX);
     for i in 0..8 {
         map(pt, 504 + i, (io + 8192 + i * 4096) as u64 | 7 | NX)
     }
-    let mut surf_pts = [0usize; 4];
-    let mut atlas_pt = 0usize;
-    if image == GUI_APPS {
-        for (k, slot) in surf_pts.iter_mut().enumerate() {
-            let p = pool.alloc(1)?;
-            map(pd, 1 + k, p as u64 | 7);
-            *slot = p;
-        }
-        let apt = pool.alloc(1)?;
-        map(pd, 5, apt as u64 | 7);
-        atlas_pt = apt;
-    }
     Some(Process {
         heap: pool.alloc(crate::services::PAGES)?,
         root,
         entry: BASE + entry,
         io,
-        surf_pts,
-        atlas_pt,
     })
 }
+
+const CLIP_PAGES: usize = 16;
+const CLIP_MAX: usize = CLIP_PAGES * 4096;
+static mut CLIP_RO_BASE: usize = 0;
+static mut CLIP_RW_BASE: usize = 0;
+static mut CLIP_LEN: usize = 0;
+static mut CLIP_SEQ: u32 = 0;
+
+pub fn clipboard_set(bytes: &[u8]) -> u32 {
+    unsafe {
+        if CLIP_RO_BASE == 0 {
+            return 0;
+        }
+        let n = bytes.len().min(CLIP_MAX);
+        let dst = core::slice::from_raw_parts_mut(CLIP_RO_BASE as *mut u8, CLIP_MAX);
+        dst.fill(0);
+        if n > 0 {
+            dst[..n].copy_from_slice(&bytes[..n]);
+        }
+        CLIP_LEN = n;
+        CLIP_SEQ = CLIP_SEQ.wrapping_add(1);
+        CLIP_SEQ
+    }
+}
+
+pub fn clipboard_get<'a>() -> (&'a [u8], u32) {
+    unsafe {
+        if CLIP_RO_BASE == 0 {
+            return (&[], 0);
+        }
+        let n = CLIP_LEN.min(CLIP_MAX);
+        let src = core::slice::from_raw_parts(CLIP_RO_BASE as *const u8, n);
+        (src, CLIP_SEQ)
+    }
+}
+
+struct VmmGuiProc {
+    root: usize,
+    pt: usize,
+    entry: usize,
+    io: usize,
+    heap: usize,
+    surf_pts: [usize; 4],
+    atlas_pt: usize,
+    clip_pt: usize,
+    frames: [usize; 96],
+    n_frames: usize,
+}
+
+impl VmmGuiProc {
+    unsafe fn alloc_one(&mut self) -> Option<usize> {
+        if self.n_frames >= self.frames.len() {
+            return None;
+        }
+        let f = crate::vmm::alloc_frame()?;
+        self.frames[self.n_frames] = f;
+        self.n_frames += 1;
+        Some(f)
+    }
+
+    unsafe fn free_all(&mut self) {
+        if self.io != 0 {
+            let _ = crate::vmm::free_frame(self.io);
+            let _ = crate::vmm::free_frame(self.io + 4096);
+            self.io = 0;
+        }
+        if self.heap != 0 {
+            for i in 0..crate::services::PAGES {
+                let _ = crate::vmm::free_frame(self.heap + i * 4096);
+            }
+            self.heap = 0;
+        }
+        for i in 0..self.n_frames {
+            let _ = crate::vmm::free_frame(self.frames[i]);
+        }
+        self.n_frames = 0;
+    }
+}
+
+unsafe fn load_gui_vmm(image: &[u8]) -> Option<VmmGuiProc> {
+    let u16at = |i: usize| Some(u16::from_le_bytes(image.get(i..i + 2)?.try_into().ok()?) as usize);
+    let u32at = |i: usize| Some(u32::from_le_bytes(image.get(i..i + 4)?.try_into().ok()?) as usize);
+    let pe = u32at(60)?;
+    let opt = pe + 24;
+    let entry = u32at(opt + 16)?;
+    if u16at(0)? != 0x5a4d
+        || u32at(pe)? != 0x4550
+        || u16at(pe + 4)? != 0x8664
+        || u16at(opt)? != 0x20b
+        || u32at(opt + 24)? != 0
+        || u32at(opt + 28)? != 1
+        || u32at(opt + 32)? != 4096
+        || u16at(opt + 68)? != 1
+        || u32at(opt + 120)? != 0
+    {
+        return None;
+    }
+
+    let mut proc = VmmGuiProc {
+        root: 0,
+        pt: 0,
+        entry: BASE + entry,
+        io: 0,
+        heap: 0,
+        surf_pts: [0; 4],
+        atlas_pt: 0,
+        clip_pt: 0,
+        frames: [0; 96],
+        n_frames: 0,
+    };
+
+    let Some(root) = proc.alloc_one() else {
+        proc.free_all();
+        return None;
+    };
+    let Some(pdpt) = proc.alloc_one() else {
+        proc.free_all();
+        return None;
+    };
+    let Some(pd) = proc.alloc_one() else {
+        proc.free_all();
+        return None;
+    };
+    let Some(pt) = proc.alloc_one() else {
+        proc.free_all();
+        return None;
+    };
+    proc.root = root;
+    proc.pt = pt;
+
+    let kernel: usize;
+    asm!("mov {},cr3", out(reg) kernel);
+    let supervisor = (*(kernel as *const usize) & !4095) as *const u64;
+    map(root, 0, pdpt as u64 | 7);
+    for i in 0..4 {
+        map(pdpt, i, supervisor.add(i).read() & !4);
+    }
+    map(pdpt, 4, pd as u64 | 7);
+    map(pd, 0, pt as u64 | 7);
+
+    let mut executable = false;
+    for n in 0..u16at(pe + 6)? {
+        let section = opt + u16at(pe + 20)? + n * 40;
+        let size = u32at(section + 8)?;
+        let addr = u32at(section + 12)?;
+        let raw = u32at(section + 16)?;
+        let at = u32at(section + 20)?;
+        let flags = u32at(section + 36)?;
+        if addr < 4096
+            || addr % 4096 != 0
+            || size == 0
+            || addr + size > 0x100000
+            || flags & 0x80000000 != 0
+        {
+            proc.free_all();
+            return None;
+        }
+        let bytes = match image.get(at..at + raw.min(size)) {
+            Some(b) => b,
+            None => {
+                proc.free_all();
+                return None;
+            }
+        };
+        let code = flags & 0x20000000 != 0;
+        if code && (addr..addr + size).contains(&entry) {
+            executable = true;
+        }
+        let pages = size.div_ceil(4096);
+        for i in 0..pages {
+            let Some(phys) = proc.alloc_one() else {
+                proc.free_all();
+                return None;
+            };
+            let start = i * 4096;
+            if start < bytes.len() {
+                let ncopy = (bytes.len() - start).min(4096);
+                core::ptr::copy_nonoverlapping(bytes.as_ptr().add(start), phys as *mut u8, ncopy);
+            }
+            let index = addr / 4096 + i;
+            if (pt as *const u64).add(index).read() != 0 {
+                proc.free_all();
+                return None;
+            }
+            map(
+                pt,
+                index,
+                phys as u64 | 5 | if code { 0 } else { NX },
+            );
+        }
+    }
+    if !executable {
+        proc.free_all();
+        return None;
+    }
+
+    let Some(io) = crate::vmm::alloc_contiguous(2) else {
+        proc.free_all();
+        return None;
+    };
+    proc.io = io;
+    map(pt, 256, io as u64 | 5 | NX);
+    map(pt, 257, (io + 4096) as u64 | 7 | NX);
+    for i in 0..8 {
+        let Some(sp_frame) = proc.alloc_one() else {
+            proc.free_all();
+            return None;
+        };
+        map(pt, 504 + i, sp_frame as u64 | 7 | NX);
+    }
+
+    for k in 0..4 {
+        let Some(p) = proc.alloc_one() else {
+            proc.free_all();
+            return None;
+        };
+        map(pd, 1 + k, p as u64 | 7);
+        proc.surf_pts[k] = p;
+    }
+    let Some(apt) = proc.alloc_one() else {
+        proc.free_all();
+        return None;
+    };
+    map(pd, 5, apt as u64 | 7);
+    proc.atlas_pt = apt;
+
+    let Some(cpt) = proc.alloc_one() else {
+        proc.free_all();
+        return None;
+    };
+    map(pd, 6, cpt as u64 | 7);
+    proc.clip_pt = cpt;
+
+    let Some(heap) = crate::vmm::alloc_contiguous(crate::services::PAGES) else {
+        proc.free_all();
+        return None;
+    };
+    proc.heap = heap;
+    Some(proc)
+}
+
 pub const BINARIES: [&[u8]; 2] = [CALC, WORDS];
 pub const NAMES: [&str; 2] = ["calc", "wc"];
-static mut ARENA: [usize; 4] = [0; 4];
+static mut ARENA: [usize; 3] = [0; 3];
 pub unsafe fn init(pool: &mut Pool) {
     crate::elf::capture_kernel_cr3();
     for i in 0..2 {
@@ -179,12 +419,11 @@ pub unsafe fn init(pool: &mut Pool) {
     let mut pages = Pool::reserved(ARENA[2], 36);
     APPS[2] = load(&mut pages, WRITER);
     assert!(APPS[2].is_some());
-    // Load built-in 11 GUI apps binary into isolated ring-3 slot 3.
-    ARENA[3] = pool.alloc(144).unwrap();
-    crate::elf::register_kernel_range(ARENA[3], 144 * 4096);
-    let mut gui_pages = Pool::reserved(ARENA[3], 144);
-    APPS[3] = load(&mut gui_pages, GUI_APPS);
-    assert!(APPS[3].is_some());
+    // Reserve system clipboard RO + staging RW pages (128 KiB total).
+    CLIP_RO_BASE = pool.alloc(CLIP_PAGES).unwrap();
+    CLIP_RW_BASE = pool.alloc(CLIP_PAGES).unwrap();
+    crate::elf::register_kernel_range(CLIP_RO_BASE, CLIP_MAX);
+    crate::elf::register_kernel_range(CLIP_RW_BASE, CLIP_MAX);
     log("PE_LOADED\n");
 }
 // Calls are serialized in the desktop thread. No process can be active here.
@@ -255,7 +494,8 @@ pub fn gui_health(id: usize) -> (u32, u32, u8) {
     }
 }
 
-const MAX_SURF_SLOTS: usize = 4;
+const MAX_SURF_SLOTS: usize = 12;
+const SMALL_SURF_SLOTS: usize = 4;
 const MAX_SURF_VA_PAGES: usize = 2048;
 const SMALL_SURF_PAGES: usize = 1800;
 const LARGE_SURF_PAGES: usize = 3600;
@@ -290,6 +530,7 @@ impl SurfaceSlot {
 struct SurfacePool {
     base: usize,
     cap_pages: usize,
+    active_slots: usize,
     clock: u64,
     slots: [SurfaceSlot; MAX_SURF_SLOTS],
 }
@@ -299,6 +540,7 @@ impl SurfacePool {
         Self {
             base: 0,
             cap_pages: 0,
+            active_slots: SMALL_SURF_SLOTS,
             clock: 0,
             slots: [SurfaceSlot::empty(); MAX_SURF_SLOTS],
         }
@@ -332,7 +574,7 @@ impl SurfacePool {
 
     unsafe fn evict_lru(&mut self) -> bool {
         let mut best: Option<(usize, u64)> = None;
-        for (idx, s) in self.slots.iter().enumerate() {
+        for (idx, s) in self.slots[..self.active_slots].iter().enumerate() {
             if s.used && best.map_or(true, |(_, t)| s.last_used < t) {
                 best = Some((idx, s.last_used));
             }
@@ -348,7 +590,7 @@ impl SurfacePool {
     fn find_gap(&self, needed: usize) -> Option<usize> {
         let mut runs = [(0usize, 0usize); MAX_SURF_SLOTS];
         let mut n = 0usize;
-        for s in &self.slots {
+        for s in &self.slots[..self.active_slots] {
             if s.used && s.page_count > 0 {
                 runs[n] = (s.start_page, s.start_page + s.page_count);
                 n += 1;
@@ -384,7 +626,10 @@ impl SurfacePool {
             return None;
         }
         // Reuse existing slot for the same app if big enough; otherwise free it.
-        if let Some(existing) = self.slots.iter().position(|s| s.used && s.app_id == app_id) {
+        if let Some(existing) = self.slots[..self.active_slots]
+            .iter()
+            .position(|s| s.used && s.app_id == app_id)
+        {
             if self.slots[existing].page_count >= needed {
                 let ts = self.next_clock();
                 let s = &mut self.slots[existing];
@@ -411,13 +656,15 @@ impl SurfacePool {
             }
         };
 
-        let slot_idx = match self.slots.iter().position(|s| !s.used) {
+        let slot_idx = match self.slots[..self.active_slots].iter().position(|s| !s.used) {
             Some(idx) => idx,
             None => {
                 if !self.evict_lru() {
                     return None;
                 }
-                self.slots.iter().position(|s| !s.used)?
+                self.slots[..self.active_slots]
+                    .iter()
+                    .position(|s| !s.used)?
             }
         };
 
@@ -444,15 +691,16 @@ impl SurfacePool {
 static mut SURF_POOL: SurfacePool = SurfacePool::empty();
 
 pub unsafe fn init_surface_pool(pool: &mut Pool, ram_pages: usize) {
-    let cap = if ram_pages < 32768 {
-        SMALL_SURF_PAGES
+    let (cap, slots) = if ram_pages < 32768 {
+        (SMALL_SURF_PAGES, SMALL_SURF_SLOTS)
     } else {
-        LARGE_SURF_PAGES
+        (LARGE_SURF_PAGES, MAX_SURF_SLOTS)
     };
     let base = pool.alloc(cap).expect("surface pool OOM");
     let sp = &mut *(&raw mut SURF_POOL);
     sp.base = base;
     sp.cap_pages = cap;
+    sp.active_slots = slots;
     sp.clock = 0;
     sp.slots = [SurfaceSlot::empty(); MAX_SURF_SLOTS];
 }
@@ -466,7 +714,8 @@ pub fn invalidate_gui(app_id: usize) {
         return;
     }
     unsafe {
-        for s in &mut (&mut *(&raw mut SURF_POOL)).slots {
+        let sp = &mut *(&raw mut SURF_POOL);
+        for s in &mut sp.slots[..sp.active_slots] {
             if s.used && s.app_id as usize == app_id {
                 s.dirty = true;
             }
@@ -476,7 +725,8 @@ pub fn invalidate_gui(app_id: usize) {
 
 pub fn invalidate_all_gui() {
     unsafe {
-        for s in &mut (&mut *(&raw mut SURF_POOL)).slots {
+        let sp = &mut *(&raw mut SURF_POOL);
+        for s in &mut sp.slots[..sp.active_slots] {
             if s.used {
                 s.dirty = true;
             }
@@ -491,8 +741,7 @@ pub fn cached_gui_surface<'a>(app_id: usize, req_w: i32, req_h: i32) -> Option<(
     unsafe {
         let sp = &mut *(&raw mut SURF_POOL);
         let (cw, ch) = sp.clamp_dims(req_w, req_h);
-        let idx = sp
-            .slots
+        let idx = sp.slots[..sp.active_slots]
             .iter()
             .position(|s| s.used && !s.dirty && s.app_id as usize == app_id && s.w == cw as u16 && s.h == ch as u16)?;
         let ts = sp.next_clock();
@@ -504,11 +753,11 @@ pub fn cached_gui_surface<'a>(app_id: usize, req_w: i32, req_h: i32) -> Option<(
 }
 
 pub fn surface_pixels<'a>(slot_idx: usize) -> Option<(&'a [u32], usize, usize)> {
-    if slot_idx >= MAX_SURF_SLOTS {
-        return None;
-    }
     unsafe {
         let sp = &*(&raw const SURF_POOL);
+        if slot_idx >= sp.active_slots {
+            return None;
+        }
         let s = sp.slots[slot_idx];
         if !s.used || s.dirty {
             return None;
@@ -543,35 +792,45 @@ pub struct GuiOutcome {
     pub surface_slot: Option<usize>,
     pub intent_count: usize,
     pub intents: [GuiIntent; 8],
+    pub damage_count: usize,
+    pub damages: [(u16, u16, u16, u16); 8],
+    pub clipboard_updated: bool,
+    pub clipboard_requested: bool,
 }
 
 pub fn run_gui(
     app_id: usize,
     snap: &mut crate::display_proto::GuiSnapshot,
 ) -> Result<GuiOutcome, u8> {
-    use crate::display_proto::{decode, Msg, EVENT_PAINT};
+    use crate::display_proto::{decode, encode, Msg, EVENT_DND, EVENT_PAINT, EVENT_WIN_GEOM, MAX_WIRE};
     if app_id >= 11 {
         return Err(1);
     }
-    let Some(p) = (unsafe { APPS[3] }) else {
-        return Err(1);
-    };
     unsafe {
+        let mut p = match load_gui_vmm(GUI_BINARIES[app_id]) {
+            Some(proc) => proc,
+            None => return Err(1),
+        };
         let sp = &mut *(&raw mut SURF_POOL);
         let mut slot_idx: Option<usize> = None;
         let (sw, sh) = clamp_gui_surface(snap.win_w, (snap.win_h - 48).max(1));
-        if snap.event_kind == EVENT_PAINT {
+        let (vmm_used, vmm_free) = crate::vmm::stats();
+        snap.vmm_used = vmm_used as u32;
+        snap.vmm_total = (vmm_used + vmm_free) as u32;
+        snap.clip_seq = CLIP_SEQ;
+        snap.clip_len = CLIP_LEN as u32;
+
+        let wants_paint = snap.event_kind == EVENT_PAINT || snap.event_kind == EVENT_WIN_GEOM;
+        if wants_paint {
             snap.surf_w = sw;
             snap.surf_h = sh;
             let Some(idx) = sp.alloc_slot(app_id as u8, sw, sh) else {
+                p.free_all();
                 return Err(1);
             };
             let s = sp.slots[idx];
             let phys_base = sp.base + s.start_page * 4096;
             let needed = (sw as usize * sh as usize * 4).div_ceil(4096);
-            for k in 0..4 {
-                core::ptr::write_bytes(p.surf_pts[k] as *mut u8, 0, 4096);
-            }
             for page in 0..needed {
                 let pt_idx = page / 512;
                 let entry_idx = page % 512;
@@ -581,28 +840,40 @@ pub fn run_gui(
                     (phys_base + page * 4096) as u64 | 7 | NX,
                 );
             }
-            let (atlas_ptr, _) = crate::gfx::glyph_atlas(snap.scale_pct as usize);
-            core::ptr::write_bytes(p.atlas_pt as *mut u8, 0, 4096);
-            for page in 0..128 {
-                map(
-                    p.atlas_pt,
-                    page,
-                    (atlas_ptr as usize + page * 4096) as u64 | 5 | NX,
-                );
-            }
             slot_idx = Some(idx);
-        } else {
-            for k in 0..4 {
-                core::ptr::write_bytes(p.surf_pts[k] as *mut u8, 0, 4096);
-            }
-            core::ptr::write_bytes(p.atlas_pt as *mut u8, 0, 4096);
         }
 
-        let buf = core::slice::from_raw_parts_mut(p.io as *mut u8, 40960);
+        let (atlas_ptr, _) = crate::gfx::glyph_atlas(snap.scale_pct as usize);
+        for page in 0..128 {
+            map(
+                p.atlas_pt,
+                page,
+                (atlas_ptr as usize + page * 4096) as u64 | 5 | NX,
+            );
+        }
+
+        if CLIP_RO_BASE != 0 && CLIP_RW_BASE != 0 {
+            core::ptr::write_bytes(CLIP_RW_BASE as *mut u8, 0, CLIP_MAX);
+            for page in 0..CLIP_PAGES {
+                map(
+                    p.clip_pt,
+                    page,
+                    (CLIP_RO_BASE + page * 4096) as u64 | 5 | NX,
+                );
+                map(
+                    p.clip_pt,
+                    CLIP_PAGES + page,
+                    (CLIP_RW_BASE + page * 4096) as u64 | 7 | NX,
+                );
+            }
+        }
+
+        let task_slot = 4 + app_id;
+        let buf = core::slice::from_raw_parts_mut(p.io as *mut u8, 8192);
         buf.fill(0);
         let Ok((ch, app_handle)) = crate::services::begin_gui(
-            3,
-            p.root + 3 * 4096,
+            task_slot,
+            p.pt,
             p.io,
             p.heap,
             snap.as_bytes(),
@@ -610,33 +881,65 @@ pub fn run_gui(
             if let Some(idx) = slot_idx {
                 sp.free_slot(idx);
             }
-            for k in 0..4 {
-                core::ptr::write_bytes(p.surf_pts[k] as *mut u8, 0, 4096);
-            }
-            core::ptr::write_bytes(p.atlas_pt as *mut u8, 0, 4096);
+            p.free_all();
             return Err(1);
         };
         buf[0..4].copy_from_slice(&8u32.to_le_bytes());
         buf[4..8].copy_from_slice(&(app_handle as u32).to_le_bytes());
         buf[8..12].copy_from_slice(&(app_id as u32 + 1).to_le_bytes());
 
-        GUI_HEALTH[app_id].runs = GUI_HEALTH[app_id].runs.saturating_add(1);
-        let n = enter_gui_user(p.root, p.entry, BASE + 0x200000 - 40, 3);
-        crate::services::finish(3);
-        buf.fill(0);
-        for k in 0..4 {
-            core::ptr::write_bytes(p.surf_pts[k] as *mut u8, 0, 4096);
+        // Queue display_proto v2 events when relevant before entering ring 3.
+        if snap.event_kind == EVENT_WIN_GEOM {
+            let mut wmsg = [0u8; MAX_WIRE];
+            if let Ok(n) = encode(
+                app_id as u32 + 1,
+                Msg::WinGeom {
+                    x: snap.win_x as i16,
+                    y: snap.win_y as i16,
+                    w: snap.win_w.max(1) as u16,
+                    h: snap.win_h.max(1) as u16,
+                    flags: snap.focused,
+                },
+                &mut wmsg,
+            ) {
+                let _ = crate::ipc::send(ch, 0, &wmsg[..n], None);
+            }
+        } else if snap.event_kind == EVENT_DND {
+            let mut wmsg = [0u8; MAX_WIRE];
+            if let Ok(n) = encode(
+                app_id as u32 + 1,
+                Msg::DndEvent {
+                    kind: snap.dnd_kind,
+                    src_app: snap.dnd_src,
+                    dst_app: app_id as u8,
+                    x: snap.event_a as i16,
+                    y: snap.event_b as i16,
+                    len: snap.dnd_len,
+                    data: snap.dnd_data,
+                },
+                &mut wmsg,
+            ) {
+                let _ = crate::ipc::send(ch, 0, &wmsg[..n], None);
+            }
         }
-        core::ptr::write_bytes(p.atlas_pt as *mut u8, 0, 4096);
+
+        GUI_HEALTH[app_id].runs = GUI_HEALTH[app_id].runs.saturating_add(1);
+        let n = enter_gui_user(p.root, p.entry, BASE + 0x200000 - 40, task_slot);
+        crate::services::finish(task_slot);
+        buf.fill(0);
 
         let code = n as isize;
         if code != 0 {
+            if CLIP_RW_BASE != 0 {
+                core::ptr::write_bytes(CLIP_RW_BASE as *mut u8, 0, CLIP_MAX);
+            }
             let mut tmp = [0u8; crate::ipc::MAX_MSG_BYTES];
             while crate::ipc::recv(ch, 0, &mut tmp, 0).is_ok() {}
             crate::ipc::close_endpoint(ch, 0);
             if let Some(idx) = slot_idx {
                 sp.free_slot(idx);
             }
+            p.free_all();
             let fault = match code {
                 -2 => 2,
                 -3 => 3,
@@ -654,6 +957,10 @@ pub fn run_gui(
             surface_slot: None,
             intent_count: 0,
             intents: [GuiIntent::empty(); 8],
+            damage_count: 0,
+            damages: [(0, 0, 0, 0); 8],
+            clipboard_updated: false,
+            clipboard_requested: false,
         };
         let mut saw_create = false;
         let mut saw_commit = false;
@@ -671,6 +978,10 @@ pub fn run_gui(
                 Ok((_, Msg::CommitDamage { x, y, w, h })) => {
                     if x as i32 + w as i32 <= sw && y as i32 + h as i32 <= sh {
                         saw_commit = true;
+                        if outcome.damage_count < 8 {
+                            outcome.damages[outcome.damage_count] = (x, y, w, h);
+                            outcome.damage_count += 1;
+                        }
                     } else {
                         proto_err = true;
                     }
@@ -687,15 +998,32 @@ pub fn run_gui(
                         outcome.intent_count += 1;
                     }
                 }
+                Ok((_, Msg::ClipboardSet { kind: 1, len, .. })) => {
+                    let clen = (len as usize).min(CLIP_MAX);
+                    if CLIP_RW_BASE != 0 {
+                        let raw = core::slice::from_raw_parts(CLIP_RW_BASE as *const u8, clen);
+                        if core::str::from_utf8(raw).is_ok() {
+                            clipboard_set(raw);
+                            outcome.clipboard_updated = true;
+                        }
+                    }
+                }
+                Ok((_, Msg::ClipboardGet { kind: 1, .. })) => {
+                    outcome.clipboard_requested = true;
+                }
                 Ok(_) => {}
                 Err(_) => {
                     proto_err = true;
                 }
             }
         }
+        if CLIP_RW_BASE != 0 {
+            core::ptr::write_bytes(CLIP_RW_BASE as *mut u8, 0, CLIP_MAX);
+        }
         crate::ipc::close_endpoint(ch, 0);
+        p.free_all();
 
-        if proto_err || (snap.event_kind == EVENT_PAINT && (!saw_create || !saw_commit)) {
+        if proto_err || (wants_paint && (!saw_create || !saw_commit)) {
             if let Some(idx) = slot_idx {
                 sp.free_slot(idx);
             }
@@ -859,6 +1187,97 @@ pub unsafe fn enter_elf(proc: &mut crate::elf::ElfProcess, pid: usize) -> (isize
     (rc, task.stdout_buf)
 }
 
+#[allow(dead_code)]
+pub type Pid = usize;
+
+#[allow(dead_code)]
+pub fn spawn_elf_with_budget(
+    data: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    affinity: i8,
+    budget: u32,
+) -> Result<Pid, i32> {
+    extern crate alloc;
+    use alloc::boxed::Box;
+    let Ok(proc) = (unsafe { crate::elf::load_elf(data, argv, envp) }) else {
+        return Err(crate::sched::ERR_INVALID);
+    };
+    let cr3 = proc.root_pml4;
+    let entry = proc.entry as usize;
+    let user_sp = proc.initial_rsp as usize;
+    let proc_box = Box::into_raw(Box::new(proc));
+    let task_box = Box::into_raw(Box::new(crate::linux::LinuxTask::new(proc_box, 0)));
+    let res = unsafe {
+        crate::sched::spawn_ring3(
+            cr3,
+            entry,
+            user_sp,
+            TaskAbi::Elf,
+            affinity,
+            budget,
+            task_box as usize,
+            proc_box as usize,
+        )
+    };
+    match res {
+        Ok(pid) => Ok(pid),
+        Err(e) => {
+            unsafe {
+                drop(Box::from_raw(task_box));
+                drop(Box::from_raw(proc_box));
+            }
+            Err(e)
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn spawn_elf(
+    data: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    affinity: i8,
+) -> Result<Pid, i32> {
+    spawn_elf_with_budget(data, argv, envp, affinity, 0)
+}
+
+#[allow(dead_code)]
+pub fn wait_with_info(
+    pid: Pid,
+    timeout_ticks: u64,
+) -> Result<(i32, u8, alloc::vec::Vec<u8>), i32> {
+    extern crate alloc;
+    use alloc::boxed::Box;
+    let (status, _fault, lt_ptr, ep_ptr, cpu_mask) =
+        unsafe { crate::sched::reap_ring3(pid, timeout_ticks) }?;
+    let mut stdout = alloc::vec::Vec::new();
+    unsafe {
+        if lt_ptr != 0 {
+            let mut lt = Box::from_raw(lt_ptr as *mut crate::linux::LinuxTask);
+            stdout = core::mem::take(&mut lt.stdout_buf);
+            drop(lt);
+        }
+        if ep_ptr != 0 {
+            drop(Box::from_raw(ep_ptr as *mut crate::elf::ElfProcess));
+        }
+    }
+    Ok((status as i32, cpu_mask, stdout))
+}
+
+#[allow(dead_code)]
+pub fn wait_with_output(
+    pid: Pid,
+    timeout_ticks: u64,
+) -> Result<(i32, alloc::vec::Vec<u8>), i32> {
+    wait_with_info(pid, timeout_ticks).map(|(code, _, out)| (code, out))
+}
+
+#[allow(dead_code)]
+pub fn wait(pid: Pid, timeout_ticks: u64) -> Result<i32, i32> {
+    wait_with_output(pid, timeout_ticks).map(|(code, _)| code)
+}
+
 #[no_mangle]
 pub static mut LAST_PF_RIP: usize = 0;
 #[no_mangle]
@@ -871,14 +1290,17 @@ global_asm!(
     ".global enter_user",
     "enter_user:",
     "mov eax,12",
+    "mov r11d,1",
     "jmp enter_ring3",
     ".global enter_gui_user",
     "enter_gui_user:",
     "mov eax,100",
+    "mov r11d,1",
     "jmp enter_ring3",
     ".global enter_elf_raw",
     "enter_elf_raw:",
     "mov eax,60",
+    "mov r11d,2",
     "enter_ring3:",
     "pushfq",
     "cli",
@@ -902,7 +1324,13 @@ global_asm!(
     "mov eax,1",
     "cpuid",
     "shr ebx,24",
-    "and ebx,1",
+    "and ebx,0xff",
+    "lea rcx,[rip+APIC_TO_CPU]",
+    "movzx ebx,byte ptr [rcx+rbx]",
+    "cmp ebx,8",
+    "jb 10f",
+    "xor ebx,ebx",
+    "10:",
     "shl rbx,6",
     "lea rax,[rip+CPU_FRAMES]",
     "add rax,rbx",
@@ -917,6 +1345,7 @@ global_asm!(
     "mov rcx,rsp",
     "sub rcx,64",
     "mov [rax+48],rcx",
+    "mov dword ptr [rax+56],r11d",
     "mov rdi,rax",
     "xor eax,eax",
     "xor edx,edx",
@@ -987,12 +1416,29 @@ global_asm!(
     "push r10",
     "push r8",
     "push r9",
+    "cmp dword ptr gs:[56],2",
+    "je 2f",
+    "mov rax,-38",
+    "jmp 3f",
+    "2:",
     "mov rcx,rsp",
     "sub rsp,32",
     "call linux_syscall_entry",
     "add rsp,32",
     "cmp dword ptr gs:[20],0",
     "jne 1f",
+    "3:",
+    "mov rcx,[rsp+56]",
+    "mov r10,0x400000",
+    "cmp rcx,r10",
+    "jb 4f",
+    "mov r10,0x7ffffffff000",
+    "cmp rcx,r10",
+    "ja 4f",
+    "mov r11d,dword ptr [rsp+64]",
+    "and r11d,0x0cd5",
+    "or r11d,0x202",
+    "mov qword ptr [rsp+64],r11",
     "pop r9",
     "pop r8",
     "pop r10",
@@ -1005,6 +1451,9 @@ global_asm!(
     "swapgs",
     "pop rsp",
     "sysretq",
+    "4:",
+    "mov rax,-3",
+    "jmp user_resume",
     "1:",
     "mov dword ptr gs:[20],0",
     "jmp user_resume",
@@ -1012,6 +1461,32 @@ global_asm!(
     "user_exit:",
     "test byte ptr [rsp+8],3",
     "jz fault",
+    "push rax",
+    "push rbx",
+    "push rcx",
+    "push rdx",
+    "mov eax,1",
+    "cpuid",
+    "shr ebx,24",
+    "and ebx,0xff",
+    "lea rcx,[rip+APIC_TO_CPU]",
+    "movzx ebx,byte ptr [rcx+rbx]",
+    "cmp ebx,8",
+    "jb 12f",
+    "xor ebx,ebx",
+    "12:",
+    "shl rbx,6",
+    "lea rcx,[rip+CPU_FRAMES]",
+    "add rcx,rbx",
+    "cmp dword ptr [rcx+56],1",
+    "pop rdx",
+    "pop rcx",
+    "pop rbx",
+    "pop rax",
+    "je 13f",
+    "mov rax,-38",
+    "iretq",
+    "13:",
     "cmp rax,1",
     "je exit_reply",
     "cld",
@@ -1065,6 +1540,7 @@ global_asm!(
     "user_abort:",
     "mov rax,-1",
     "user_resume:",
+    "cli",
     "cld",
     "mov dx,16",
     "mov ds,dx",
@@ -1074,7 +1550,13 @@ global_asm!(
     "mov eax,1",
     "cpuid",
     "shr ebx,24",
-    "and ebx,1",
+    "and ebx,0xff",
+    "lea rcx,[rip+APIC_TO_CPU]",
+    "movzx ebx,byte ptr [rcx+rbx]",
+    "cmp ebx,8",
+    "jb 14f",
+    "xor ebx,ebx",
+    "14:",
     "shl rbx,6",
     "lea r11,[rip+CPU_FRAMES]",
     "add r11,rbx",
@@ -1089,6 +1571,8 @@ global_asm!(
     "mov rdx,r11",
     "shr rdx,32",
     "wrmsr",
+    "cmp qword ptr [r11],0",
+    "je 15f",
     "mov rsp,[r11]",
     "mov qword ptr [r11],0",
     "mov dword ptr [r11+16],0",
@@ -1096,6 +1580,7 @@ global_asm!(
     "mov qword ptr [r11+32],0",
     "mov qword ptr [r11+40],r11",
     "mov qword ptr [r11+48],0",
+    "mov dword ptr [r11+56],0",
     "mov rax,r10",
     "fxrstor64 [rsp]",
     "add rsp,520",
@@ -1110,7 +1595,20 @@ global_asm!(
     "pop rbp",
     "pop rbx",
     "popfq",
-    "ret"
+    "ret",
+    "15:",
+    "mov qword ptr [r11],0",
+    "mov dword ptr [r11+16],0",
+    "mov dword ptr [r11+20],0",
+    "mov qword ptr [r11+32],0",
+    "mov qword ptr [r11+40],r11",
+    "mov qword ptr [r11+48],0",
+    "mov dword ptr [r11+56],0",
+    "and rsp,-16",
+    "sub rsp,32",
+    "mov rcx,r10",
+    "call exit_ring3_task",
+    "jmp restore_and_iretq"
 );
 
 // Exercise fault termination with disposable mappings, with no extra code in release.
@@ -1149,7 +1647,9 @@ pub unsafe fn probe() {
     let (c2, t2) = run_writer(t1.str(), 6, 0, b'?').expect("writer recover");
     assert!(c2 == 7 && t2.str() == "hello!?");
 
-    // Exercise ring-3 gui_apps crash containment for both Writer UI (app_id=1) and Files (app_id=0).
+    // Exercise independent ring-3 GUI apps crash containment across all 11 apps (0..=10)
+    // with per-process VMM reclamation (0 leaked frames).
+    let vmm_before_gui = crate::vmm::stats();
     let mut snap: crate::display_proto::GuiSnapshot = core::mem::zeroed();
     snap.magic = crate::display_proto::DISP_MAGIC;
     snap.version = crate::display_proto::DISP_VERSION;
@@ -1158,44 +1658,68 @@ pub unsafe fn probe() {
     snap.screen_w = 1920;
     snap.screen_h = 1080;
     snap.scale_pct = 100;
+    snap.notice_count = 1;
+    snap.notice_lens[0] = 5;
+    snap.notices[0][..5].copy_from_slice(b"alert");
     snap.files[0].name_len = 4;
     snap.files[0].name[..4].copy_from_slice(b"test");
     snap.files[0].data_len = 2;
     snap.files[0].data[..2].copy_from_slice(b"hi");
 
-    // 1) Writer UI (app_id=1): normal Paint -> FaultProbe (#PF, discards pending intent) -> Paint recovery.
-    snap.app_id = 1;
-    snap.event_kind = crate::display_proto::EVENT_PAINT;
-    let ok_w = run_gui(1, &mut snap).expect("writer ui paint");
-    assert!(ok_w.surface_slot.is_some());
-    let (px_w, _, _) = surface_pixels(ok_w.surface_slot.unwrap()).unwrap();
-    assert!(px_w[0] == 0xf7f9fe);
+    for app_id in 0..11usize {
+        snap.app_id = app_id as u8;
+        snap.event_kind = crate::display_proto::EVENT_PAINT;
+        let ok = run_gui(app_id, &mut snap).expect("gui paint");
+        assert!(ok.surface_slot.is_some());
+        if app_id == 1 {
+            let (px_w, _, _) = surface_pixels(ok.surface_slot.unwrap()).unwrap();
+            assert!(px_w[0] == 0xf7f9fe);
+        }
 
-    let before_gw = gui_health(1).1;
-    snap.event_kind = crate::display_proto::EVENT_FAULT_PROBE;
-    assert_eq!(run_gui(1, &mut snap).err(), Some(4));
-    assert!(gui_health(1).1 == before_gw + 1 && gui_health(1).2 == 4);
+        let before_g = gui_health(app_id).1;
+        snap.event_kind = crate::display_proto::EVENT_FAULT_PROBE;
+        assert_eq!(run_gui(app_id, &mut snap).err(), Some(4));
+        assert!(gui_health(app_id).1 == before_g + 1 && gui_health(app_id).2 == 4);
 
-    snap.event_kind = crate::display_proto::EVENT_PAINT;
-    let rec_w = run_gui(1, &mut snap).expect("writer ui recover");
-    assert!(rec_w.surface_slot.is_some());
-    log("WRITER_CRASH_SAFE\n");
+        snap.event_kind = crate::display_proto::EVENT_PAINT;
+        let rec = run_gui(app_id, &mut snap).expect("gui recover");
+        assert!(rec.surface_slot.is_some());
+        assert_eq!(crate::vmm::stats(), vmm_before_gui);
 
-    // 2) Files (app_id=0): normal Paint -> FaultProbe (#PF, discards pending intent) -> Paint recovery.
-    snap.app_id = 0;
-    snap.event_kind = crate::display_proto::EVENT_PAINT;
-    let ok_f = run_gui(0, &mut snap).expect("files ui paint");
-    assert!(ok_f.surface_slot.is_some());
-
-    let before_gf = gui_health(0).1;
-    snap.event_kind = crate::display_proto::EVENT_FAULT_PROBE;
-    assert_eq!(run_gui(0, &mut snap).err(), Some(4));
-    assert!(gui_health(0).1 == before_gf + 1 && gui_health(0).2 == 4);
-
-    snap.event_kind = crate::display_proto::EVENT_PAINT;
-    let rec_f = run_gui(0, &mut snap).expect("files ui recover");
-    assert!(rec_f.surface_slot.is_some());
+        log("GUI_CRASH_SAFE_");
+        crate::hal::log_usize(app_id);
+        log("\n");
+        if app_id == 1 {
+            log("WRITER_CRASH_SAFE\n");
+        }
+    }
     log("GUI_CRASH_SAFE\n");
+
+    // Zero-dead-controls verification across all 11 independent apps.
+    let click_probes: [(usize, i32, i32); 11] = [
+        (0, 40, 70),   // Files: Trash button
+        (1, 750, 64),  // Writer: Save button
+        (2, 750, 64),  // Terminal: Clear button
+        (3, 277, 120), // Settings: Theme card 1
+        (4, 100, 105), // Tasks: row 0
+        (5, 100, 64),  // Software: Packages/Components toggle
+        (6, 740, 64),  // Monitor: Refresh button
+        (7, 100, 110), // Alerts: dismiss card 0
+        (8, 60, 224),  // Player: Open Files button
+        (9, 100, 80),  // Network: Loopback toggle
+        (10, 100, 105),// Search: launch match 0
+    ];
+    for &(app_id, cx, cy) in &click_probes {
+        snap.app_id = app_id as u8;
+        snap.event_kind = crate::display_proto::EVENT_CLICK;
+        snap.event_a = cx;
+        snap.event_b = cy;
+        let out = run_gui(app_id, &mut snap).expect("control click");
+        assert!(out.intent_count >= 1);
+        assert!(crate::display_proto::accepts_intent(app_id, out.intents[0].kind));
+    }
+    assert_eq!(crate::vmm::stats(), vmm_before_gui);
+    log("ZERO_DEAD_CONTROLS\n");
 
     probe_elf();
 }
@@ -1279,4 +1803,162 @@ pub unsafe fn probe_elf() {
 
     log("ACCESS_OK\n");
     log("LINUX_SYSCALLS_OK\n");
+}
+
+#[cfg(user_probe)]
+pub unsafe fn probe_smp() {
+    const ELF_PROBE: &[u8] = include_bytes!("../out/elf_probe.elf");
+
+    let build_elf = |code: &[u8]| -> [u8; 4096 + 128] {
+        let mut buf = [0u8; 4096 + 128];
+        buf[0..4].copy_from_slice(&crate::elf::ELF_MAGIC);
+        buf[4] = crate::elf::ELFCLASS64;
+        buf[5] = crate::elf::ELFDATA2LSB;
+        buf[6] = crate::elf::EV_CURRENT;
+        buf[16..18].copy_from_slice(&crate::elf::ET_EXEC.to_le_bytes());
+        buf[18..20].copy_from_slice(&crate::elf::EM_X86_64.to_le_bytes());
+        buf[24..32].copy_from_slice(&0x4000_0000u64.to_le_bytes());
+        buf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        buf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        buf[56..58].copy_from_slice(&1u16.to_le_bytes());
+        buf[64..68].copy_from_slice(&crate::elf::PT_LOAD.to_le_bytes());
+        buf[68..72].copy_from_slice(&(crate::elf::PF_R | crate::elf::PF_X).to_le_bytes());
+        buf[72..80].copy_from_slice(&4096u64.to_le_bytes());
+        buf[80..88].copy_from_slice(&0x4000_0000u64.to_le_bytes());
+        let len = code.len().max(16) as u64;
+        buf[96..104].copy_from_slice(&len.to_le_bytes());
+        buf[104..112].copy_from_slice(&len.to_le_bytes());
+        buf[4096..4096 + code.len()].copy_from_slice(code);
+        buf
+    };
+
+    let build_tick_wait_elf = |wait_ticks: u8, exit_code: u32| -> [u8; 4096 + 128] {
+        let mut code = [0u8; 128];
+        let mut n = 0usize;
+        let mut push = |bytes: &[u8]| {
+            code[n..n + bytes.len()].copy_from_slice(bytes);
+            n += bytes.len();
+        };
+        push(&[0x48, 0x83, 0xec, 0x20]); // sub rsp, 32
+        push(&[0xb8, 228, 0, 0, 0]); // mov eax, 228 (clock_gettime)
+        push(&[0xbf, 1, 0, 0, 0]); // mov edi, 1 (CLOCK_MONOTONIC)
+        push(&[0x48, 0x8d, 0x74, 0x24, 0x10]); // lea rsi, [rsp+16]
+        push(&[0x0f, 0x05]); // syscall
+        push(&[0x48, 0x8b, 0x44, 0x24, 0x10]); // mov rax, [rsp+16]
+        push(&[0x48, 0x6b, 0xd8, 100]); // imul rbx, rax, 100
+        push(&[0x48, 0x8b, 0x44, 0x24, 0x18]); // mov rax, [rsp+24]
+        push(&[0x31, 0xd2]); // xor edx, edx
+        push(&[0xb9, 0x80, 0x96, 0x98, 0x00]); // mov ecx, 10000000
+        push(&[0x48, 0xf7, 0xf1]); // div rcx
+        push(&[0x48, 0x01, 0xc3]); // add rbx, rax
+        push(&[0x48, 0x83, 0xc3, wait_ticks]); // add rbx, wait_ticks
+        // loop_top (53 bytes including jb):
+        push(&[0xb8, 24, 0, 0, 0]); // mov eax, 24 (sched_yield)
+        push(&[0x0f, 0x05]); // syscall
+        push(&[0xb8, 228, 0, 0, 0]); // mov eax, 228 (clock_gettime)
+        push(&[0xbf, 1, 0, 0, 0]); // mov edi, 1
+        push(&[0x48, 0x89, 0xe6]); // mov rsi, rsp
+        push(&[0x0f, 0x05]); // syscall
+        push(&[0x48, 0x8b, 0x04, 0x24]); // mov rax, [rsp]
+        push(&[0x48, 0x6b, 0xc8, 100]); // imul rcx, rax, 100
+        push(&[0x48, 0x8b, 0x44, 0x24, 0x08]); // mov rax, [rsp+8]
+        push(&[0x31, 0xd2]); // xor edx, edx
+        push(&[0xbe, 0x80, 0x96, 0x98, 0x00]); // mov esi, 10000000
+        push(&[0x48, 0xf7, 0xf6]); // div rsi
+        push(&[0x48, 0x01, 0xc8]); // add rax, rcx
+        push(&[0x48, 0x39, 0xd8]); // cmp rax, rbx
+        push(&[0x72, 0xcb]); // jb loop_top (-53)
+        // exit_group(exit_code):
+        push(&[0xb8, 231, 0, 0, 0]); // mov eax, 231
+        push(&[0xbf]);
+        push(&exit_code.to_le_bytes());
+        push(&[0x0f, 0x05]); // syscall
+        build_elf(&code[..n])
+    };
+
+    let vmm_before = crate::vmm::stats();
+
+    // 1. Run two independent preemptive ring-3 processes concurrently on CPU 0 & CPU 1.
+    let mut elf_buf = build_tick_wait_elf(5, 11);
+    let p0 = spawn_elf(&elf_buf, &[b"smp0"], &[], 0).expect("spawn cpu0");
+    elf_buf = build_tick_wait_elf(5, 22);
+    let p1 = spawn_elf(&elf_buf, &[b"smp1"], &[], 1).expect("spawn cpu1");
+    let (r0, m0, _) = wait_with_info(p0, 120).expect("wait p0");
+    let (r1, m1, _) = wait_with_info(p1, 120).expect("wait p1");
+    assert_eq!(r0, 11);
+    assert_eq!(r1, 22);
+    assert_eq!(m0, 1);
+    assert_eq!(m1, 2);
+
+    // 2. Run full elf_probe.elf natively on AP1 (CPU 1) across timer ticks.
+    let p_ap_full = spawn_elf(
+        ELF_PROBE,
+        &[b"elf_probe", b"luma-arg"],
+        &[b"HOME=/", b"OS=Luma"],
+        1,
+    )
+    .expect("spawn elf_probe on ap1");
+    let (rc_ap, m_ap, out_ap) = wait_with_info(p_ap_full, 150).expect("wait elf_probe on ap1");
+    assert_eq!(rc_ap, 42);
+    assert_eq!(m_ap, 2);
+    assert!(core::str::from_utf8(&out_ap)
+        .unwrap_or("")
+        .contains("ELF_PROBE_STDOUT"));
+
+    // 3. Exercise work-stealing (READY_Q[0] > 1 -> stolen to CPU 1).
+    elf_buf = build_tick_wait_elf(6, 10);
+    let p_hold = spawn_elf(&elf_buf, &[b"hold"], &[], 0).expect("spawn hold");
+    elf_buf = build_tick_wait_elf(3, 21);
+    let p_sa = spawn_elf(&elf_buf, &[b"sa"], &[], -1).expect("spawn stealable a");
+    elf_buf = build_tick_wait_elf(3, 22);
+    let p_sb = spawn_elf(&elf_buf, &[b"sb"], &[], -1).expect("spawn stealable b");
+    crate::smp::notify_cpu(1);
+    let (rh, mh, _) = wait_with_info(p_hold, 150).expect("wait hold");
+    let (ra, ma, _) = wait_with_info(p_sa, 150).expect("wait sa");
+    let (rb, mb, _) = wait_with_info(p_sb, 150).expect("wait sb");
+    assert_eq!((rh, ra, rb), (10, 21, 22));
+    assert_eq!(mh, 1);
+    assert_ne!((ma | mb) & 2, 0);
+
+    assert_eq!(crate::vmm::stats(), vmm_before);
+    log("SMP_RING3_OK\n");
+
+    // 4. Deliberate ring-3 fault containment (#PF, #GP, #UD, #DE, timeout, ABI gating)
+    // on both AP1 (CPU 1) and BSP (CPU 0), with 0 leaked VMM frames.
+    let elf_pf = build_elf(&[0x8b, 0x04, 0x25, 0x00, 0x00, 0x00, 0x50]); // mov eax, [0x50000000]
+    let elf_gp = build_elf(&[0xf4]); // hlt in ring 3 -> #GP
+    let elf_ud = build_elf(&[0x0f, 0x0b]); // ud2 -> #UD
+    let elf_de = build_elf(&[0x31, 0xc0, 0x31, 0xd2, 0xf7, 0xf0]); // div by 0 -> #DE
+    let elf_to = build_elf(&[0xeb, 0xfe]); // jmp . -> timeout
+    let elf_int80 = build_elf(&[
+        0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1 (PE exit op)
+        0x31, 0xff, // xor edi, edi
+        0xcd, 0x80, // int 0x80 -> gated to -38 (ENOSYS)
+        0x89, 0xc7, // mov edi, eax
+        0xb8, 0xe7, 0x00, 0x00, 0x00, // mov eax, 231 (exit_group)
+        0x0f, 0x05, // syscall
+    ]);
+
+    for cpu in [1i8, 0i8] {
+        let pf = spawn_elf(&elf_pf, &[b"pf"], &[], cpu).unwrap();
+        assert_eq!(wait(pf, 80), Ok(-4));
+        let gp = spawn_elf(&elf_gp, &[b"gp"], &[], cpu).unwrap();
+        assert_eq!(wait(gp, 80), Ok(-3));
+        let ud = spawn_elf(&elf_ud, &[b"ud"], &[], cpu).unwrap();
+        assert_eq!(wait(ud, 80), Ok(-2));
+        let de = spawn_elf(&elf_de, &[b"de"], &[], cpu).unwrap();
+        assert_eq!(wait(de, 80), Ok(-2));
+        let to = spawn_elf_with_budget(&elf_to, &[b"to"], &[], cpu, 8).unwrap();
+        assert_eq!(wait(to, 100), Ok(-5));
+        let gated = spawn_elf(&elf_int80, &[b"gate"], &[], cpu).unwrap();
+        assert_eq!(wait(gated, 80), Ok((-38isize & 0xff) as i32));
+    }
+
+    // Confirm AP1 remains healthy after fault storms.
+    let elf_ok = build_elf(&[0xb8, 231, 0, 0, 0, 0xbf, 0, 0, 0, 0, 0x0f, 0x05]);
+    let alive = spawn_elf(&elf_ok, &[b"alive"], &[], 1).unwrap();
+    assert_eq!(wait(alive, 80), Ok(0));
+
+    assert_eq!(crate::vmm::stats(), vmm_before);
+    log("AP_FAULT_CONTAINED\n");
 }

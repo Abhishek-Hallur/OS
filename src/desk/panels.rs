@@ -84,9 +84,41 @@ impl Desk {
             ("Overview", "Search  F12")
         }
     }
+    fn mark_panel_damage(&mut self, p: u8) {
+        match p {
+            1 => {
+                let (px, py, pw, ph) = self.menu_rect();
+                self.damage.add(px - 20, py - 10, pw + 40, ph + 34);
+            }
+            2 => {
+                let (px, py, pw, ph) = self.quick_rect();
+                self.damage.add(px - 20, py - 10, pw + 40, ph + 34);
+                self.damage.add(0, 0, self.w, self.sc(BAR_H).min(76));
+            }
+            3 => {
+                self.damage.mark_full();
+            }
+            _ => {}
+        }
+        self.needs_full_compose = true;
+    }
+    pub(super) fn dismiss_panel(&mut self) {
+        if self.panel != 0 {
+            let old = self.panel;
+            self.panel = 0;
+            self.mark_panel_damage(old);
+        }
+    }
     pub(super) fn panel(&mut self, n: u8) {
+        let old = self.panel;
+        if old != 0 {
+            self.mark_panel_damage(old);
+        }
         self.panel = if self.panel == n { 0 } else { n };
-        self.drag = None;
+        if self.panel != 0 {
+            self.mark_panel_damage(self.panel);
+        }
+        self.drag_op = DragOp::None;
         self.anim = 0;
         log(match self.panel {
             1 => "MENU\n",
@@ -162,20 +194,20 @@ impl Desk {
         if x >= 4 && x < luma_end {
             self.panel(1)
         } else if x >= luma_end && x < desk_end {
-            self.panel = 0;
+            self.dismiss_panel();
             self.key(138)
         } else if x >= desk_end && x < ov_end {
             self.panel(3)
         } else if x >= search_x - 10 && x < ctrl_x - 10 {
-            self.panel = 0;
+            self.dismiss_panel();
             self.key(139)
         } else if x >= ctrl_x - 10 && x < alerts_x - 10 {
             self.panel(2)
         } else if x >= alerts_x - 10 && x < clk_x - 4 {
-            self.panel = 0;
+            self.dismiss_panel();
             self.raise(7)
         } else {
-            self.panel = 0
+            self.dismiss_panel();
         }
     }
     fn ordered(&self) -> impl Iterator<Item = usize> + '_ {
@@ -188,7 +220,7 @@ impl Desk {
     pub(super) fn action(&mut self, j: usize) {
         match self.panel {
             1 => {
-                self.panel = 0;
+                self.dismiss_panel();
                 match j {
                     0 => self.raise(3),
                     1 => self.raise(6),
@@ -203,35 +235,41 @@ impl Desk {
                 0..=2 => {
                     self.vol.theme = j;
                     crate::process::invalidate_all_gui();
+                    self.damage.mark_full();
+                    self.needs_full_compose = true;
                     log("PALETTE\n")
                 }
                 3 => {
                     self.vol.reduced = !self.vol.reduced;
                     self.anim = 0;
                     crate::process::invalidate_all_gui();
+                    self.mark_panel_damage(2);
                     log("MOTION\n")
                 }
                 4 => {
                     self.vol.large = !self.vol.large;
                     crate::process::invalidate_all_gui();
+                    self.mark_panel_damage(2);
                     log("POINTER\n")
                 }
                 5 => {
                     self.vol.online = !self.vol.online;
                     crate::process::invalidate_all_gui();
+                    self.mark_panel_damage(2);
                     log("LOOPBACK\n")
                 }
                 6..=8 => {
-                    self.panel = 0;
+                    self.dismiss_panel();
                     self.raise([3, 6, 9][j - 6])
                 }
-                _ => self.panel = 0,
+                _ => self.dismiss_panel(),
             },
             3 => {
                 let i = self.ordered().nth(j);
                 if let Some(i) = i {
-                    self.panel = 0;
+                    self.dismiss_panel();
                     self.space = self.windows[i].desk;
+                    self.damage.mark_full();
                     self.raise(i)
                 }
             }
@@ -247,7 +285,7 @@ impl Desk {
                 if x >= px + 10 && x < px + pw - 10 && y >= top && y < top + step * 6 {
                     self.action(((y - top) / step) as usize)
                 } else {
-                    self.panel = 0
+                    self.dismiss_panel();
                 }
             }
             2 => {
@@ -260,7 +298,7 @@ impl Desk {
                 }
                 let (px, py, pw, ph) = self.quick_rect();
                 if !(px..px + pw).contains(&x) || !(py..py + ph).contains(&y) {
-                    self.panel = 0
+                    self.dismiss_panel();
                 }
             }
             3 => {
@@ -272,7 +310,7 @@ impl Desk {
                 let grid_y = py + 158;
                 if y >= desk_y && y < desk_y + 62 && x >= card_left && x < px + pw - 28 {
                     self.space = usize::from(x >= mid);
-                    self.panel = 0
+                    self.dismiss_panel();
                 } else if y >= grid_y
                     && y < py + ph - 20
                     && x >= card_left
@@ -280,10 +318,10 @@ impl Desk {
                 {
                     self.action(((y - grid_y) / 70 * 2) as usize + usize::from(x >= mid))
                 } else {
-                    self.panel = 0
+                    self.dismiss_panel();
                 }
             }
-            _ => self.panel = 0,
+            _ => self.dismiss_panel(),
         }
     }
     pub(super) fn draw_panel(&self, g: &mut Canvas) {

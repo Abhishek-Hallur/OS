@@ -33,6 +33,7 @@ pub struct Disk {
     count: u16,
     idx: u16,
     dma: usize,
+    capacity: u64,
     online: bool,
 }
 impl Disk {
@@ -71,6 +72,12 @@ impl Disk {
         wv((queue + count as usize * 16) as *mut u16, 1);
         put32(port + 8, (queue >> 12) as u32);
         out(port + 18, 7);
+        let cap_lo = get32(port + 20) as u64;
+        let cap_hi = get32(port + 24) as u64;
+        let capacity = cap_lo | (cap_hi << 32);
+        if capacity < 2048 {
+            return None;
+        }
         let mut d = Self {
             port,
             queue,
@@ -78,11 +85,9 @@ impl Disk {
             count,
             idx: 0,
             dma: pool.alloc(7)?,
+            capacity,
             online: true,
         };
-        if get32(port + 20) != 2048 || get32(port + 24) != 0 {
-            return None;
-        }
         let mut id = [0u8; 20];
         if !d.request(8, 0, &mut id) || !id.starts_with(b"LUMA_LOCAL_V1\0") {
             return None;
@@ -93,6 +98,14 @@ impl Disk {
         }
         log("VIRTIO_BLK\n");
         Some(d)
+    }
+    #[allow(dead_code)]
+    pub fn capacity_sectors(&self) -> u64 {
+        self.capacity
+    }
+    #[allow(dead_code)]
+    pub fn flush(&mut self) -> bool {
+        unsafe { self.request(4, 0, &mut []) }
     }
     unsafe fn desc(&self, i: usize, addr: usize, len: u32, flags: u16, next: u16) {
         let p = (self.queue + 16 * i) as *mut u64;
@@ -150,12 +163,30 @@ impl Disk {
         log("IO_TIMEOUT\n");
         false
     }
-    pub fn transfer(&mut self, sector: u64, buf: &mut [u8], write: bool) -> bool {
-        if sector < 8 || sector > 128 || buf.len() % 512 != 0 {
+    #[allow(dead_code)]
+    pub fn transfer_no_flush(&mut self, sector: u64, buf: &mut [u8], write: bool) -> bool {
+        if buf.len() % 512 != 0 {
             return false;
         }
-        unsafe {
-            self.request(write as u32, sector, buf) && (!write || self.request(4, 0, &mut []))
+        let n_sectors = (buf.len() / 512) as u64;
+        if sector < 8 || sector.checked_add(n_sectors).map_or(true, |end| end > self.capacity) {
+            return false;
         }
+        if buf.is_empty() {
+            return true;
+        }
+        const MAX_DMA_BYTES: usize = 24576; // 48 sectors (6 pages in self.dma)
+        let mut cur_sector = sector;
+        for chunk in buf.chunks_mut(MAX_DMA_BYTES) {
+            let secs = (chunk.len() / 512) as u64;
+            if !unsafe { self.request(write as u32, cur_sector, chunk) } {
+                return false;
+            }
+            cur_sector += secs;
+        }
+        true
+    }
+    pub fn transfer(&mut self, sector: u64, buf: &mut [u8], write: bool) -> bool {
+        self.transfer_no_flush(sector, buf, write) && (!write || self.flush())
     }
 }

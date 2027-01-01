@@ -31,6 +31,10 @@ print(run('build.py',240),run('verify.py'))
 for flavor in ('fault','isolation'):
     run('build.py '+flavor,240)
     check(flavor,flavor)
+for suite in ('elf_posix_test', 'smp_ring3_test', 'fs_v2_test', 'desktop_parity_test'):
+    result = run(suite + '.py', 240)
+    (report / (suite + '.log')).write_text(result, encoding='utf-8')
+    print(result.splitlines()[-1], flush=True)
 check('panels','panels')
 check('idle','idle')
 for name,flags in [('desktop-96','small test'),('q35','q35 test'),('smp','smp test')]:

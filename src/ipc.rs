@@ -64,6 +64,7 @@ struct Endpoint {
     waiting: bool,
     head: u8,
     count: u8,
+    waiters: [usize; 4],
     queue: [Message; QUEUE_CAP],
 }
 
@@ -75,7 +76,42 @@ impl Endpoint {
             waiting: false,
             head: 0,
             count: 0,
+            waiters: [0; 4],
             queue: [Message::empty(); QUEUE_CAP],
+        }
+    }
+
+    fn add_waiter(&mut self, tid: usize) {
+        if tid == 0 {
+            return;
+        }
+        if self.waiters.contains(&tid) {
+            return;
+        }
+        if let Some(slot) = self.waiters.iter_mut().find(|w| **w == 0) {
+            *slot = tid;
+        }
+    }
+
+    fn remove_waiter(&mut self, tid: usize) {
+        for w in &mut self.waiters {
+            if *w == tid {
+                *w = 0;
+            }
+        }
+    }
+
+    fn take_waiters(&mut self) -> [usize; 4] {
+        let out = self.waiters;
+        self.waiters = [0; 4];
+        out
+    }
+}
+
+fn wake_list(list: &[usize]) {
+    for &tid in list {
+        if tid != 0 {
+            crate::sched::wake_task(tid);
         }
     }
 }
@@ -129,6 +165,8 @@ pub unsafe fn close_endpoint(channel: u8, side: u8) {
     ch.ends[s].cancelled = true;
     ch.ends[s].waiting = false;
     ch.ends[1 - s].waiting = false;
+    let w_self = ch.ends[s].take_waiters();
+    let w_peer = ch.ends[1 - s].take_waiters();
     // Drain any queued messages and close any transferred endpoints inside them.
     let pending = ch.ends[s].count as usize;
     let head = ch.ends[s].head as usize;
@@ -146,6 +184,8 @@ pub unsafe fn close_endpoint(channel: u8, side: u8) {
         ch.used = false;
     }
     unlock();
+    wake_list(&w_self);
+    wake_list(&w_peer);
     for item in deferred.into_iter().flatten() {
         close_endpoint(item.channel, item.side);
     }
@@ -189,7 +229,9 @@ pub unsafe fn send(
     }
     peer.count += 1;
     peer.waiting = false;
+    let waiters = peer.take_waiters();
     unlock();
+    wake_list(&waiters);
     Ok(payload.len())
 }
 
@@ -215,7 +257,12 @@ pub unsafe fn recv(
             core::arch::asm!("cli");
         }
     };
+    let my_tid = crate::sched::current_id();
+    let can_block = my_tid >= 2 && timeout_ticks > 0;
     loop {
+        if can_block {
+            crate::sched::prepare_block();
+        }
         core::arch::asm!("cli");
         lock();
         let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
@@ -228,6 +275,7 @@ pub unsafe fn recv(
         let me = &mut ch.ends[s];
         if me.count > 0 {
             me.waiting = false;
+            me.remove_waiter(my_tid);
             let head = me.head as usize;
             let msg = &mut me.queue[head];
             let n = (msg.len as usize).min(out.len());
@@ -246,12 +294,14 @@ pub unsafe fn recv(
         if me.cancelled {
             me.waiting = false;
             me.cancelled = false;
+            me.remove_waiter(my_tid);
             unlock();
             restore_flags(saved_flags);
             return Err(ERR_CANCELED);
         }
         if !peer_open {
             me.waiting = false;
+            me.remove_waiter(my_tid);
             unlock();
             restore_flags(saved_flags);
             return Err(ERR_PIPE);
@@ -263,14 +313,22 @@ pub unsafe fn recv(
         }
         if crate::hal::ticks() >= deadline {
             me.waiting = false;
+            me.remove_waiter(my_tid);
             unlock();
             restore_flags(saved_flags);
             return Err(ERR_TIMEOUT);
         }
         me.waiting = true;
-        unlock();
-        // Interruptible bounded wait: sleep until next PIT tick or wakeup.
-        crate::hal::idle();
+        if can_block {
+            me.add_waiter(my_tid);
+            unlock();
+            restore_flags(saved_flags);
+            let _ = crate::sched::commit_block(Some(deadline));
+        } else {
+            unlock();
+            // Interruptible bounded wait: sleep until next PIT tick or wakeup.
+            crate::hal::idle();
+        }
     }
 }
 
@@ -288,8 +346,79 @@ pub unsafe fn cancel(channel: u8, side: u8) -> Result<(), isize> {
     }
     ch.ends[s].cancelled = true;
     ch.ends[s].waiting = false;
+    let waiters = ch.ends[s].take_waiters();
     unlock();
+    wake_list(&waiters);
     Ok(())
+}
+
+#[allow(dead_code)]
+pub unsafe fn register_waiter(channel: u8, side: u8, tid: usize) {
+    let idx = channel as usize;
+    let s = side as usize;
+    if idx >= MAX_CHANNELS || s > 1 {
+        return;
+    }
+    let mut saved_flags: usize;
+    core::arch::asm!("pushfq; pop {}", out(reg) saved_flags);
+    core::arch::asm!("cli");
+    lock();
+    let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
+    if ch.used && ch.ends[s].open {
+        ch.ends[s].add_waiter(tid);
+    }
+    unlock();
+    if saved_flags & 0x200 != 0 {
+        core::arch::asm!("sti");
+    }
+}
+
+#[allow(dead_code)]
+pub unsafe fn unregister_waiter(channel: u8, side: u8, tid: usize) {
+    let idx = channel as usize;
+    let s = side as usize;
+    if idx >= MAX_CHANNELS || s > 1 {
+        return;
+    }
+    let mut saved_flags: usize;
+    core::arch::asm!("pushfq; pop {}", out(reg) saved_flags);
+    core::arch::asm!("cli");
+    lock();
+    let ch = &mut (&mut *(&raw mut CHANNELS))[idx];
+    if ch.used {
+        ch.ends[s].remove_waiter(tid);
+    }
+    unlock();
+    if saved_flags & 0x200 != 0 {
+        core::arch::asm!("sti");
+    }
+}
+
+#[allow(dead_code)]
+pub unsafe fn poll_state(channel: u8, side: u8) -> (bool, bool, bool) {
+    let idx = channel as usize;
+    let s = side as usize;
+    if idx >= MAX_CHANNELS || s > 1 {
+        return (false, false, false);
+    }
+    let mut saved_flags: usize;
+    core::arch::asm!("pushfq; pop {}", out(reg) saved_flags);
+    core::arch::asm!("cli");
+    lock();
+    let ch = &*(&raw const CHANNELS);
+    let res = if !ch[idx].used || !ch[idx].ends[s].open {
+        (false, false, false)
+    } else {
+        let has_msg = ch[idx].ends[s].count > 0 || ch[idx].ends[s].cancelled;
+        let peer_open = ch[idx].ends[1 - s].open;
+        let can_send = peer_open && (ch[idx].ends[1 - s].count as usize) < QUEUE_CAP;
+        (has_msg, can_send, peer_open)
+    };
+    unlock();
+    if saved_flags & 0x200 != 0 {
+        core::arch::asm!("sti");
+    }
+    res
 }
 
 #[cfg(user_probe)]

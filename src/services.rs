@@ -331,6 +331,26 @@ impl TaskContext {
         }
     }
 
+    #[allow(dead_code)]
+    pub unsafe fn ipc_poll_local(&self, handle: usize) -> Result<(bool, bool, bool), isize> {
+        let Some(slot) = self.lookup_index(handle) else {
+            return Err(ERR_BAD_HANDLE);
+        };
+        let HandleKind::Ipc { channel, side } = self.handles[slot].kind else {
+            return Err(ERR_BAD_HANDLE);
+        };
+        Ok(ipc::poll_state(channel, side))
+    }
+
+    #[allow(dead_code)]
+    pub fn ipc_endpoint(&self, handle: usize) -> Option<(u8, u8)> {
+        let slot = self.lookup_index(handle)?;
+        match self.handles[slot].kind {
+            HandleKind::Ipc { channel, side } => Some((channel, side)),
+            _ => None,
+        }
+    }
+
     unsafe fn mapping(&mut self, op: usize, addr: usize, n: usize, mode: usize) -> isize {
         if !(1..=PAGES).contains(&n) || mode > 2 {
             return ERR_INVALID;

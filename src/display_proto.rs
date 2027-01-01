@@ -1,10 +1,10 @@
-//! Bounded zero-heap userspace window & display IPC protocol.
-//! Defines the wire format used to migrate built-in GUI apps from ring 0 to ring 3
+//! Bounded zero-heap userspace window & display IPC protocol (v2).
+//! Defines the wire format used to run the 11 independent ring-3 GUI apps
 //! over `src/ipc.rs` channels (up to 128 bytes per message).
 #![allow(dead_code)]
 
 pub const DISP_MAGIC: u32 = 0x4C55_4D41; // "LUMA"
-pub const DISP_VERSION: u16 = 1;
+pub const DISP_VERSION: u16 = 2;
 pub const MAX_WIRE: usize = 128;
 const _: () = assert!(MAX_WIRE == crate::ipc::MAX_MSG_BYTES);
 
@@ -15,11 +15,17 @@ pub const OP_INPUT_POINTER: u16 = 4;
 pub const OP_WIN_CONTROL: u16 = 5;
 pub const OP_CLOSE_SURFACE: u16 = 6;
 pub const OP_APP_INTENT: u16 = 7;
+pub const OP_CLIPBOARD_SET: u16 = 8;
+pub const OP_CLIPBOARD_GET: u16 = 9;
+pub const OP_WIN_GEOM: u16 = 10;
+pub const OP_DND_EVENT: u16 = 11;
 
 pub const EVENT_PAINT: u8 = 0;
 pub const EVENT_KEY: u8 = 1;
 pub const EVENT_CLICK: u8 = 2;
 pub const EVENT_FAULT_PROBE: u8 = 3;
+pub const EVENT_DND: u8 = 4;
+pub const EVENT_WIN_GEOM: u8 = 5;
 
 pub const INTENT_WRITER_EDIT: u8 = 1;
 pub const INTENT_WRITER_UNDO: u8 = 2;
@@ -39,6 +45,15 @@ pub const INTENT_PLAYER_ACTION: u8 = 15;
 pub const INTENT_NETWORK_ACTION: u8 = 16;
 pub const INTENT_SEARCH_ACTION: u8 = 17;
 pub const INTENT_DESK_CLOSE_SELF: u8 = 18;
+pub const INTENT_WRITER_PASTE: u8 = 19;
+pub const INTENT_WRITER_CUT: u8 = 20;
+pub const INTENT_WRITER_SELECT_ALL: u8 = 21;
+pub const INTENT_FILE_PASTE: u8 = 22;
+pub const INTENT_DND_OPEN_FILE: u8 = 23;
+pub const INTENT_MONITOR_REFRESH: u8 = 24;
+pub const INTENT_OPEN_APP: u8 = 25;
+
+pub const MAX_INTENT_KIND: u8 = INTENT_OPEN_APP;
 
 /// Use the kernel's dispatch identity, never a client-supplied app number.
 pub fn accepts_intent(app: usize, kind: u8) -> bool {
@@ -47,17 +62,20 @@ pub fn accepts_intent(app: usize, kind: u8) -> bool {
     }
     match kind {
         INTENT_WRITER_EDIT..=INTENT_WRITER_SET_CURSOR => app == 1,
+        INTENT_WRITER_PASTE..=INTENT_WRITER_SELECT_ALL => app == 1,
         INTENT_FILE_KEY..=INTENT_FILE_NAME_EDIT => app == 0,
+        INTENT_FILE_PASTE => app == 0,
         INTENT_TERMINAL_EXEC..=INTENT_TERMINAL_CMD_EDIT => app == 2,
         INTENT_SETTINGS_ACTION => app == 3,
         INTENT_TASK_ACTION => app == 4,
         INTENT_SOFTWARE_ACTION => app == 5,
-        // Monitor (6) has no mutation operations.
+        INTENT_MONITOR_REFRESH => app == 6,
         INTENT_ALERT_ACTION => app == 7,
         INTENT_PLAYER_ACTION => app == 8,
         INTENT_NETWORK_ACTION => app == 9,
         INTENT_SEARCH_ACTION => app == 10,
-        INTENT_DESK_CLOSE_SELF => true,
+        INTENT_DESK_CLOSE_SELF | INTENT_OPEN_APP => true,
+        INTENT_DND_OPEN_FILE => matches!(app, 1 | 2 | 8),
         _ => false,
     }
 }
@@ -171,6 +189,17 @@ pub struct GuiSnapshot {
     pub notice_lens: [u8; 6],
     pub _npad: [u8; 2],
     pub files: [SnapFile; 8],
+    pub clip_seq: u32,
+    pub clip_len: u32,
+    pub vmm_used: u32,
+    pub vmm_total: u32,
+    pub writer_sel_all: u8,
+    pub last_damage_pct: u8,
+    pub dnd_kind: u8,
+    pub dnd_src: u8,
+    pub dnd_len: u8,
+    pub _m8_pad: [u8; 3],
+    pub dnd_data: [u8; 96],
 }
 
 const _: () = assert!(core::mem::size_of::<GuiSnapshot>() <= 32768);
@@ -206,6 +235,10 @@ pub enum Msg {
     WinControl { action: u8 }, // 1=close, 2=min, 3=max/restore, 4=focus
     CloseSurface,
     AppIntent { kind: u8, a: u32, b: u32, data_len: u8, data: [u8; 96] },
+    ClipboardSet { kind: u8, len: u32, seq: u32 },
+    ClipboardGet { kind: u8, seq: u32 },
+    WinGeom { x: i16, y: i16, w: u16, h: u16, flags: u8 },
+    DndEvent { kind: u8, src_app: u8, dst_app: u8, x: i16, y: i16, len: u8, data: [u8; 96] },
 }
 
 pub fn encode(surface_id: u32, msg: Msg, out: &mut [u8; MAX_WIRE]) -> Result<usize, &'static str> {
@@ -249,7 +282,7 @@ pub fn encode(surface_id: u32, msg: Msg, out: &mut [u8; MAX_WIRE]) -> Result<usi
         Msg::CloseSurface => (OP_CLOSE_SURFACE, 0),
         Msg::AppIntent { kind, a, b, data_len, data } => {
             let dlen = data_len as usize;
-            if kind == 0 || kind > INTENT_DESK_CLOSE_SELF || dlen > 96 {
+            if kind == 0 || kind > MAX_INTENT_KIND || dlen > 96 {
                 return Err("bad intent");
             }
             out[HEADER_SIZE] = kind;
@@ -260,6 +293,50 @@ pub fn encode(surface_id: u32, msg: Msg, out: &mut [u8; MAX_WIRE]) -> Result<usi
                 out[HEADER_SIZE + 10..HEADER_SIZE + 10 + dlen].copy_from_slice(&data[..dlen]);
             }
             (OP_APP_INTENT, 10 + dlen)
+        }
+        Msg::ClipboardSet { kind, len, seq } => {
+            if kind == 0 || len > 65536 {
+                return Err("bad clipboard");
+            }
+            out[HEADER_SIZE] = kind;
+            out[HEADER_SIZE + 1..HEADER_SIZE + 5].copy_from_slice(&len.to_le_bytes());
+            out[HEADER_SIZE + 5..HEADER_SIZE + 9].copy_from_slice(&seq.to_le_bytes());
+            (OP_CLIPBOARD_SET, 9)
+        }
+        Msg::ClipboardGet { kind, seq } => {
+            if kind == 0 {
+                return Err("bad clipboard");
+            }
+            out[HEADER_SIZE] = kind;
+            out[HEADER_SIZE + 1..HEADER_SIZE + 5].copy_from_slice(&seq.to_le_bytes());
+            (OP_CLIPBOARD_GET, 5)
+        }
+        Msg::WinGeom { x, y, w, h, flags } => {
+            if w == 0 || h == 0 || w > 4096 || h > 4096 {
+                return Err("bad size");
+            }
+            out[HEADER_SIZE..HEADER_SIZE + 2].copy_from_slice(&x.to_le_bytes());
+            out[HEADER_SIZE + 2..HEADER_SIZE + 4].copy_from_slice(&y.to_le_bytes());
+            out[HEADER_SIZE + 4..HEADER_SIZE + 6].copy_from_slice(&w.to_le_bytes());
+            out[HEADER_SIZE + 6..HEADER_SIZE + 8].copy_from_slice(&h.to_le_bytes());
+            out[HEADER_SIZE + 8] = flags;
+            (OP_WIN_GEOM, 9)
+        }
+        Msg::DndEvent { kind, src_app, dst_app, x, y, len, data } => {
+            let dlen = len as usize;
+            if kind == 0 || dlen > 96 {
+                return Err("bad dnd");
+            }
+            out[HEADER_SIZE] = kind;
+            out[HEADER_SIZE + 1] = src_app;
+            out[HEADER_SIZE + 2] = dst_app;
+            out[HEADER_SIZE + 3..HEADER_SIZE + 5].copy_from_slice(&x.to_le_bytes());
+            out[HEADER_SIZE + 5..HEADER_SIZE + 7].copy_from_slice(&y.to_le_bytes());
+            out[HEADER_SIZE + 7] = len;
+            if dlen > 0 {
+                out[HEADER_SIZE + 8..HEADER_SIZE + 8 + dlen].copy_from_slice(&data[..dlen]);
+            }
+            (OP_DND_EVENT, 8 + dlen)
         }
     };
     out[0..4].copy_from_slice(&DISP_MAGIC.to_le_bytes());
@@ -279,7 +356,7 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, Msg), &'static str> {
     let op = u16::from_le_bytes([bytes[6], bytes[7]]);
     let surface_id = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
     let plen = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
-    if magic != DISP_MAGIC || version != DISP_VERSION {
+    if magic != DISP_MAGIC || (version != 1 && version != DISP_VERSION) {
         return Err("bad header");
     }
     if HEADER_SIZE + plen != bytes.len() {
@@ -323,7 +400,7 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, Msg), &'static str> {
             let a = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
             let b = u32::from_le_bytes([p[5], p[6], p[7], p[8]]);
             let data_len = p[9];
-            if kind == 0 || kind > INTENT_DESK_CLOSE_SELF || data_len as usize != plen - 10 {
+            if kind == 0 || kind > MAX_INTENT_KIND || data_len as usize != plen - 10 {
                 return Err("bad intent");
             }
             let mut data = [0u8; 96];
@@ -331,6 +408,50 @@ pub fn decode(bytes: &[u8]) -> Result<(u32, Msg), &'static str> {
                 data[..data_len as usize].copy_from_slice(&p[10..10 + data_len as usize]);
             }
             Msg::AppIntent { kind, a, b, data_len, data }
+        }
+        OP_CLIPBOARD_SET if plen == 9 => {
+            let kind = p[0];
+            let len = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+            let seq = u32::from_le_bytes([p[5], p[6], p[7], p[8]]);
+            if kind == 0 || len > 65536 {
+                return Err("bad clipboard");
+            }
+            Msg::ClipboardSet { kind, len, seq }
+        }
+        OP_CLIPBOARD_GET if plen == 5 => {
+            let kind = p[0];
+            let seq = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+            if kind == 0 {
+                return Err("bad clipboard");
+            }
+            Msg::ClipboardGet { kind, seq }
+        }
+        OP_WIN_GEOM if plen == 9 => {
+            let x = i16::from_le_bytes([p[0], p[1]]);
+            let y = i16::from_le_bytes([p[2], p[3]]);
+            let w = u16::from_le_bytes([p[4], p[5]]);
+            let h = u16::from_le_bytes([p[6], p[7]]);
+            let flags = p[8];
+            if w == 0 || h == 0 || w > 4096 || h > 4096 {
+                return Err("bad size");
+            }
+            Msg::WinGeom { x, y, w, h, flags }
+        }
+        OP_DND_EVENT if (8..=104).contains(&plen) => {
+            let kind = p[0];
+            let src_app = p[1];
+            let dst_app = p[2];
+            let x = i16::from_le_bytes([p[3], p[4]]);
+            let y = i16::from_le_bytes([p[5], p[6]]);
+            let len = p[7];
+            if kind == 0 || len as usize != plen - 8 {
+                return Err("bad dnd");
+            }
+            let mut data = [0u8; 96];
+            if len > 0 {
+                data[..len as usize].copy_from_slice(&p[8..8 + len as usize]);
+            }
+            Msg::DndEvent { kind, src_app, dst_app, x, y, len, data }
         }
         _ => return Err("bad op"),
     };
@@ -350,7 +471,18 @@ pub unsafe fn tests() {
     assert!(accepts_intent(9, INTENT_NETWORK_ACTION));
     assert!(!accepts_intent(11, INTENT_DESK_CLOSE_SELF));
     assert!(accepts_intent(10, INTENT_SEARCH_ACTION));
+    assert!(accepts_intent(1, INTENT_WRITER_PASTE));
+    assert!(!accepts_intent(2, INTENT_WRITER_PASTE));
+    assert!(accepts_intent(0, INTENT_FILE_PASTE));
+    assert!(accepts_intent(1, INTENT_DND_OPEN_FILE));
+    assert!(accepts_intent(2, INTENT_DND_OPEN_FILE));
+    assert!(accepts_intent(8, INTENT_DND_OPEN_FILE));
+    assert!(!accepts_intent(3, INTENT_DND_OPEN_FILE));
+    assert!(accepts_intent(6, INTENT_MONITOR_REFRESH));
+
     let mut wire = [0u8; MAX_WIRE];
+    let mut dnd_data = [0u8; 96];
+    dnd_data[..8].copy_from_slice(b"note.txt");
     let cases = [
         Msg::CreateSurface { width: 800, height: 600 },
         Msg::CommitDamage { x: 10, y: 20, w: 120, h: 40 },
@@ -358,6 +490,10 @@ pub unsafe fn tests() {
         Msg::InputPointer { x: 400, y: 300, buttons: 1 },
         Msg::WinControl { action: 3 },
         Msg::CloseSurface,
+        Msg::ClipboardSet { kind: 1, len: 128, seq: 3 },
+        Msg::ClipboardGet { kind: 1, seq: 3 },
+        Msg::WinGeom { x: 20, y: 48, w: 640, h: 420, flags: 1 },
+        Msg::DndEvent { kind: 1, src_app: 0, dst_app: 1, x: 50, y: 80, len: 8, data: dnd_data },
     ];
     for (i, msg) in cases.iter().enumerate() {
         let n = encode(i as u32 + 1, *msg, &mut wire).unwrap();
@@ -367,6 +503,7 @@ pub unsafe fn tests() {
     assert!(encode(1, Msg::CreateSurface { width: 0, height: 600 }, &mut wire) == Err("bad size"));
     assert!(encode(1, Msg::CommitDamage { x: 0, y: 0, w: 0, h: 10 }, &mut wire) == Err("empty damage"));
     assert!(encode(1, Msg::WinControl { action: 9 }, &mut wire) == Err("bad action"));
+    assert!(encode(1, Msg::ClipboardSet { kind: 1, len: 70000, seq: 1 }, &mut wire) == Err("bad clipboard"));
     assert!(decode(&wire[..4]) == Err("bounds"));
     let n = encode(1, Msg::CloseSurface, &mut wire).unwrap();
     wire[0] ^= 0xff;

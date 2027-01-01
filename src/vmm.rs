@@ -5,7 +5,10 @@
 extern crate alloc;
 
 use crate::hal::{log, Pool};
-use core::sync::atomic::{AtomicBool, Ordering::*};
+use core::{
+    arch::asm,
+    sync::atomic::{AtomicBool, Ordering::*},
+};
 
 pub const PAGE_SIZE: usize = 4096;
 pub const MAX_FRAMES: usize = 4096; // Up to 16 MiB managed pool
@@ -14,18 +17,20 @@ const BITMAP_WORDS: usize = MAX_FRAMES / 64;
 
 static LOCK: AtomicBool = AtomicBool::new(false);
 
-struct LockGuard;
+struct LockGuard(usize);
 
 impl LockGuard {
     #[inline]
     fn acquire() -> Self {
+        let flags: usize;
+        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
         while LOCK
             .compare_exchange_weak(false, true, Acquire, Relaxed)
             .is_err()
         {
             core::hint::spin_loop();
         }
-        Self
+        Self(flags)
     }
 }
 
@@ -33,6 +38,9 @@ impl Drop for LockGuard {
     #[inline]
     fn drop(&mut self) {
         LOCK.store(false, Release);
+        if self.0 & 0x200 != 0 {
+            unsafe { asm!("sti") };
+        }
     }
 }
 

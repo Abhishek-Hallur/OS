@@ -458,6 +458,7 @@ const EINVAL: isize = -22;
 const ENOTTY: isize = -25;
 const ESPIPE: isize = -29;
 const ENOSYS: isize = -38;
+const ETIMEDOUT: isize = -110;
 const ECONNREFUSED: isize = -111;
 
 static RODATA_MSG: &[u8; 17] = b"ELF_PROBE_STDOUT\n";
@@ -689,7 +690,17 @@ pub unsafe extern "C" fn elf_main(sp: usize) -> usize {
 
     let futex_word: u32 = 10;
     check(syscall4(202, (&raw const futex_word) as usize, 0, 99, 0) == EAGAIN, 225);
-    check(syscall4(202, (&raw const futex_word) as usize, 0, 10, 0) == ENOSYS, 226);
+    let f_timeout = [0i64, 15_000_000i64];
+    check(
+        syscall4(
+            202,
+            (&raw const futex_word) as usize,
+            0,
+            10,
+            (&raw const f_timeout) as usize,
+        ) == ETIMEDOUT,
+        226,
+    );
     check(syscall4(202, (&raw const futex_word) as usize, 1, 1, 0) == 0, 227);
 
     // 12. socket / connect / sendto / recvfrom loopback.

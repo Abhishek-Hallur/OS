@@ -4,9 +4,64 @@
 #![allow(dead_code)]
 extern crate alloc;
 
-use alloc::vec::Vec;
-use core::arch::asm;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use alloc::{sync::Arc, vec::Vec};
+use core::{
+    arch::asm,
+    cell::UnsafeCell,
+    ops::{Deref, DerefMut},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+pub struct SpinMutex<T> {
+    locked: AtomicBool,
+    data: UnsafeCell<T>,
+}
+
+unsafe impl<T: Send> Sync for SpinMutex<T> {}
+unsafe impl<T: Send> Send for SpinMutex<T> {}
+
+pub struct SpinGuard<'a, T> {
+    lock: &'a SpinMutex<T>,
+}
+
+impl<T> SpinMutex<T> {
+    pub const fn new(val: T) -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            data: UnsafeCell::new(val),
+        }
+    }
+
+    pub fn lock(&self) -> SpinGuard<'_, T> {
+        while self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        SpinGuard { lock: self }
+    }
+}
+
+impl<T> Deref for SpinGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        unsafe { &*self.lock.data.get() }
+    }
+}
+
+impl<T> DerefMut for SpinGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.lock.data.get() }
+    }
+}
+
+impl<T> Drop for SpinGuard<'_, T> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+    }
+}
 
 pub const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 pub const ELFCLASS64: u8 = 2;
@@ -362,10 +417,8 @@ pub unsafe fn is_kernel_overlap(page_va: usize) -> bool {
     false
 }
 
-pub struct ElfProcess {
+pub struct ProcessVm {
     pub root_pml4: usize,
-    pub entry: u64,
-    pub initial_rsp: u64,
     pub brk_base: usize,
     pub brk_cur: usize,
     pub brk_limit: usize,
@@ -376,8 +429,25 @@ pub struct ElfProcess {
     data_frames: Vec<usize>,
 }
 
-impl Drop for ElfProcess {
+pub struct ElfProcess {
+    pub root_pml4: usize,
+    pub entry: u64,
+    pub initial_rsp: u64,
+    pub vm: Arc<SpinMutex<ProcessVm>>,
+}
+
+impl Drop for ProcessVm {
     fn drop(&mut self) {
+        unsafe {
+            let cur_cr3: usize;
+            asm!("mov {}, cr3", out(reg) cur_cr3);
+            if (cur_cr3 & !4095) == self.root_pml4 {
+                asm!("mov cr3, {}", in(reg) kernel_cr3());
+            }
+            if crate::smp::online() {
+                crate::smp::tlb_shootdown(self.root_pml4, 0, 0);
+            }
+        }
         for &f in &self.data_frames {
             let _ = crate::vmm::free_frame(f);
         }
@@ -389,7 +459,38 @@ impl Drop for ElfProcess {
     }
 }
 
-impl ElfProcess {
+/// Resolve virtual address `va` in user `cr3` to its physical address (offset preserved).
+pub unsafe fn virt_to_phys(cr3: usize, va: usize) -> Option<usize> {
+    if (va as u64) < USER_MIN_VA || (va as u64) > USER_MAX_VA {
+        return None;
+    }
+    let root = (cr3 & !4095) as *const u64;
+    if root.is_null() {
+        return None;
+    }
+    let pml4_e = root.add((va >> 39) & 511).read();
+    if pml4_e & 5 != 5 {
+        return None;
+    }
+    let pdpt = (pml4_e & 0x000f_ffff_ffff_f000) as *const u64;
+    let pdpt_e = pdpt.add((va >> 30) & 511).read();
+    if pdpt_e & 5 != 5 || pdpt_e & 128 != 0 {
+        return None;
+    }
+    let pd = (pdpt_e & 0x000f_ffff_ffff_f000) as *const u64;
+    let pd_e = pd.add((va >> 21) & 511).read();
+    if pd_e & 5 != 5 || pd_e & 128 != 0 {
+        return None;
+    }
+    let pt = (pd_e & 0x000f_ffff_ffff_f000) as *const u64;
+    let pt_e = pt.add((va >> 12) & 511).read();
+    if pt_e & 5 != 5 {
+        return None;
+    }
+    Some(((pt_e & 0x000f_ffff_ffff_f000) as usize) + (va & 4095))
+}
+
+impl ProcessVm {
     fn alloc_pt_frame(&mut self) -> Result<usize, &'static str> {
         let f = crate::vmm::alloc_frame().ok_or("oom")?;
         self.pt_frames.push(f);
@@ -570,7 +671,7 @@ impl ElfProcess {
         Ok(())
     }
 
-    pub unsafe fn unmap_user_page(&mut self, va: usize) -> Option<usize> {
+    unsafe fn unmap_user_page_deferred(&mut self, va: usize) -> Option<usize> {
         let pte_ptr = self.walk_user_pte(va)?;
         let phys = (pte_ptr.read() & 0x000f_ffff_ffff_f000) as usize;
         pte_ptr.write(0);
@@ -578,144 +679,227 @@ impl ElfProcess {
         if let Some(pos) = self.data_frames.iter().position(|&f| f == phys) {
             self.data_frames.swap_remove(pos);
         }
+        Some(phys)
+    }
+
+    pub unsafe fn unmap_user_page(&mut self, va: usize) -> Option<usize> {
+        let phys = self.unmap_user_page_deferred(va)?;
         let _ = crate::vmm::free_frame(phys);
         Some(phys)
     }
 
-    pub unsafe fn sys_brk(&mut self, addr: usize) -> usize {
-        if addr == 0 || addr < self.brk_base || addr > self.brk_limit {
-            return self.brk_cur;
+    fn find_mmap_gap(&self, pages: usize) -> Option<usize> {
+        let total = pages.checked_mul(PAGE_SIZE)?;
+        let mut cand = self.mmap_cursor;
+        if cand.checked_add(total).is_some_and(|e| e <= self.mmap_limit) {
+            let mut ok = true;
+            for p in 0..pages {
+                if unsafe { self.is_user_mapped(cand + p * PAGE_SIZE) } {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                return Some(cand);
+            }
         }
-        let old_end = (self.brk_cur + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        cand = self.mmap_base;
+        while cand.checked_add(total).is_some_and(|e| e <= self.mmap_limit) {
+            let mut conflict = None;
+            for p in 0..pages {
+                if unsafe { self.is_user_mapped(cand + p * PAGE_SIZE) } {
+                    conflict = Some(p);
+                    break;
+                }
+            }
+            match conflict {
+                None => return Some(cand),
+                Some(p) => cand += (p + 1) * PAGE_SIZE,
+            }
+        }
+        None
+    }
+}
+
+pub unsafe fn vm_brk(vm: &Arc<SpinMutex<ProcessVm>>, addr: usize) -> usize {
+    let mut deferred_free = Vec::new();
+    let (cr3, shoot_start, shoot_end, ret) = {
+        let mut g = vm.lock();
+        if addr == 0 || addr < g.brk_base || addr > g.brk_limit {
+            return g.brk_cur;
+        }
+        let old_end = (g.brk_cur + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
         let new_end = (addr + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
         if new_end > old_end {
             let mut mapped = old_end;
             while mapped < new_end {
-                if self.alloc_and_map_page(mapped, true, false).is_err() {
+                if g.alloc_and_map_page(mapped, true, false).is_err() {
                     while mapped > old_end {
                         mapped -= PAGE_SIZE;
-                        self.unmap_user_page(mapped);
+                        g.unmap_user_page(mapped);
                     }
-                    return self.brk_cur;
+                    return g.brk_cur;
                 }
                 asm!("invlpg [{}]", in(reg) mapped);
                 mapped += PAGE_SIZE;
             }
+            g.brk_cur = addr;
+            (g.root_pml4, 0, 0, g.brk_cur)
         } else if new_end < old_end {
             let mut va = new_end;
             while va < old_end {
-                self.unmap_user_page(va);
+                if let Some(phys) = g.unmap_user_page_deferred(va) {
+                    deferred_free.push(phys);
+                }
                 va += PAGE_SIZE;
             }
+            g.brk_cur = addr;
+            (g.root_pml4, new_end, old_end, g.brk_cur)
+        } else {
+            g.brk_cur = addr;
+            (g.root_pml4, 0, 0, g.brk_cur)
         }
-        self.brk_cur = addr;
-        self.brk_cur
+    };
+    if !deferred_free.is_empty() {
+        if Arc::strong_count(vm) > 1 || crate::smp::online() {
+            crate::smp::tlb_shootdown(cr3, shoot_start, shoot_end);
+        }
+        for phys in deferred_free {
+            let _ = crate::vmm::free_frame(phys);
+        }
     }
+    ret
+}
 
-    pub unsafe fn sys_mmap_anon(
-        &mut self,
-        addr_hint: usize,
-        len: usize,
-        prot: usize,
-        fixed: bool,
-    ) -> Result<usize, isize> {
-        const EINVAL: isize = -22;
-        const ENOMEM: isize = -12;
-        // Present x86 mappings here are readable. Reject permissions we cannot enforce.
-        if len == 0 || prot & 1 == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
+pub unsafe fn vm_mmap_anon(
+    vm: &Arc<SpinMutex<ProcessVm>>,
+    addr_hint: usize,
+    len: usize,
+    prot: usize,
+    fixed: bool,
+) -> Result<usize, isize> {
+    const EINVAL: isize = -22;
+    const ENOMEM: isize = -12;
+    if len == 0 || prot & 1 == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
+        return Err(EINVAL);
+    }
+    let pages = len.div_ceil(PAGE_SIZE);
+    let total_bytes = pages.checked_mul(PAGE_SIZE).ok_or(ENOMEM)?;
+    let mut g = vm.lock();
+    let base = if fixed {
+        if addr_hint % PAGE_SIZE != 0
+            || addr_hint < g.mmap_base
+            || addr_hint.checked_add(total_bytes).is_none_or(|e| e > g.mmap_limit)
+        {
             return Err(EINVAL);
         }
-        let pages = len.div_ceil(PAGE_SIZE);
-        let total_bytes = pages.checked_mul(PAGE_SIZE).ok_or(ENOMEM)?;
-        let base = if fixed {
-            if addr_hint % PAGE_SIZE != 0
-                || addr_hint < self.mmap_base
-                || addr_hint.checked_add(total_bytes).is_none_or(|e| e > self.mmap_limit)
-            {
-                return Err(EINVAL);
-            }
-            for p in 0..pages {
-                if self.is_user_mapped(addr_hint + p * PAGE_SIZE) {
-                    return Err(ENOMEM);
-                }
-            }
-            addr_hint
-        } else {
-            let cand = self.mmap_cursor;
-            if cand.checked_add(total_bytes).is_none_or(|e| e > self.mmap_limit) {
+        for p in 0..pages {
+            if g.is_user_mapped(addr_hint + p * PAGE_SIZE) {
                 return Err(ENOMEM);
             }
-            cand
-        };
+        }
+        addr_hint
+    } else {
+        g.find_mmap_gap(pages).ok_or(ENOMEM)?
+    };
 
-        let writable = (prot & 2) != 0;
-        let executable = (prot & 4) != 0;
-        let mut mapped = 0usize;
-        while mapped < pages {
-            let va = base + mapped * PAGE_SIZE;
-            if self.alloc_and_map_page(va, writable, executable).is_err() {
-                while mapped > 0 {
-                    mapped -= 1;
-                    self.unmap_user_page(base + mapped * PAGE_SIZE);
-                }
-                return Err(ENOMEM);
+    let writable = (prot & 2) != 0;
+    let executable = (prot & 4) != 0;
+    let mut mapped = 0usize;
+    while mapped < pages {
+        let va = base + mapped * PAGE_SIZE;
+        if g.alloc_and_map_page(va, writable, executable).is_err() {
+            while mapped > 0 {
+                mapped -= 1;
+                g.unmap_user_page(base + mapped * PAGE_SIZE);
             }
-            asm!("invlpg [{}]", in(reg) va);
-            mapped += 1;
+            return Err(ENOMEM);
         }
-        if !fixed {
-            self.mmap_cursor = base + total_bytes;
-        }
-        Ok(base)
+        asm!("invlpg [{}]", in(reg) va);
+        mapped += 1;
     }
+    if !fixed && base + total_bytes > g.mmap_cursor {
+        g.mmap_cursor = base + total_bytes;
+    }
+    Ok(base)
+}
 
-    pub unsafe fn sys_mprotect(&self, addr: usize, len: usize, prot: usize) -> isize {
-        const EINVAL: isize = -22;
-        const ENOMEM: isize = -12;
-        if addr % PAGE_SIZE != 0 || len == 0 || prot & 1 == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
-            return EINVAL;
-        }
-        let aligned = match len.checked_add(PAGE_SIZE - 1) {
-            Some(v) => v & !(PAGE_SIZE - 1),
-            None => return ENOMEM,
-        };
-        let end = match addr.checked_add(aligned) {
-            Some(v) if (addr as u64) >= USER_MIN_VA && v <= (USER_MAX_VA as usize + PAGE_SIZE) => v,
-            _ => return ENOMEM,
-        };
+pub unsafe fn vm_mprotect(
+    vm: &Arc<SpinMutex<ProcessVm>>,
+    addr: usize,
+    len: usize,
+    prot: usize,
+) -> isize {
+    const EINVAL: isize = -22;
+    const ENOMEM: isize = -12;
+    if addr % PAGE_SIZE != 0 || len == 0 || prot & 1 == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
+        return EINVAL;
+    }
+    let aligned = match len.checked_add(PAGE_SIZE - 1) {
+        Some(v) => v & !(PAGE_SIZE - 1),
+        None => return ENOMEM,
+    };
+    let end = match addr.checked_add(aligned) {
+        Some(v) if (addr as u64) >= USER_MIN_VA && v <= (USER_MAX_VA as usize + PAGE_SIZE) => v,
+        _ => return ENOMEM,
+    };
+    let cr3 = {
+        let g = vm.lock();
         for va in (addr..end).step_by(PAGE_SIZE) {
-            if !self.is_user_mapped(va) {
+            if !g.is_user_mapped(va) {
                 return ENOMEM;
             }
         }
         let writable = (prot & 2) != 0;
         let executable = (prot & 4) != 0;
         for va in (addr..end).step_by(PAGE_SIZE) {
-            if self.protect_user_page(va, writable, executable).is_err() {
+            if g.protect_user_page(va, writable, executable).is_err() {
                 return EINVAL;
             }
         }
-        0
+        g.root_pml4
+    };
+    if Arc::strong_count(vm) > 1 || crate::smp::online() {
+        crate::smp::tlb_shootdown(cr3, addr, end);
     }
+    0
+}
 
-    pub unsafe fn sys_munmap(&mut self, addr: usize, len: usize) -> isize {
-        const EINVAL: isize = -22;
-        if addr % PAGE_SIZE != 0 || len == 0 {
-            return EINVAL;
-        }
-        let aligned = match len.checked_add(PAGE_SIZE - 1) {
-            Some(v) => v & !(PAGE_SIZE - 1),
-            None => return EINVAL,
-        };
+pub unsafe fn vm_munmap(vm: &Arc<SpinMutex<ProcessVm>>, addr: usize, len: usize) -> isize {
+    const EINVAL: isize = -22;
+    if addr % PAGE_SIZE != 0 || len == 0 {
+        return EINVAL;
+    }
+    let aligned = match len.checked_add(PAGE_SIZE - 1) {
+        Some(v) => v & !(PAGE_SIZE - 1),
+        None => return EINVAL,
+    };
+    let mut deferred_free = Vec::new();
+    let (cr3, end) = {
+        let mut g = vm.lock();
         let end = match addr.checked_add(aligned) {
-            Some(v) if addr >= self.mmap_base && v <= self.mmap_limit => v,
+            Some(v) if addr >= g.mmap_base && v <= g.mmap_limit => v,
             _ => return EINVAL,
         };
         for va in (addr..end).step_by(PAGE_SIZE) {
-            self.unmap_user_page(va);
+            if let Some(phys) = g.unmap_user_page_deferred(va) {
+                deferred_free.push(phys);
+            }
         }
-        0
+        if end == g.mmap_cursor {
+            g.mmap_cursor = addr;
+        }
+        (g.root_pml4, end)
+    };
+    if !deferred_free.is_empty() {
+        if Arc::strong_count(vm) > 1 || crate::smp::online() {
+            crate::smp::tlb_shootdown(cr3, addr, end);
+        }
+        for phys in deferred_free {
+            let _ = crate::vmm::free_frame(phys);
+        }
     }
+    0
 }
 
 unsafe fn write_stack_bytes(stack_phys: &[usize; USER_STACK_PAGES], va: usize, bytes: &[u8]) {
@@ -742,10 +926,8 @@ pub unsafe fn load_elf(
     let mut pt_frames = Vec::with_capacity(16);
     pt_frames.push(root_pml4);
 
-    let mut proc = ElfProcess {
+    let mut vm = ProcessVm {
         root_pml4,
-        entry: img.entry,
-        initial_rsp: 0,
         brk_base: 0,
         brk_cur: 0,
         brk_limit: 0,
@@ -758,14 +940,14 @@ pub unsafe fn load_elf(
 
     // Pre-populate PML4[0] with cloned kernel PDPT[0..4] (U/S=0) so kernel
     // structures remain mapped while CR3 points to this process.
-    let pdpt0 = proc.alloc_pt_frame()?;
+    let pdpt0 = vm.alloc_pt_frame()?;
     let k_pml4 = kernel_cr3() as *const u64;
     let k_pdpt = (k_pml4.read() & 0x000f_ffff_ffff_f000) as *const u64;
     let dst_pdpt0 = pdpt0 as *mut u64;
     for i in 0..4 {
         dst_pdpt0.add(i).write(k_pdpt.add(i).read() & !4);
     }
-    (proc.root_pml4 as *mut u64).write(pdpt0 as u64 | 7);
+    (vm.root_pml4 as *mut u64).write(pdpt0 as u64 | 7);
 
     let mut max_end = 0usize;
     for seg in &img.segments[..img.count] {
@@ -780,7 +962,7 @@ pub unsafe fn load_elf(
         let executable = seg.executable();
         let mut page_va = page_start;
         while page_va < page_end {
-            let phys = proc.alloc_and_map_page(page_va, writable, executable)?;
+            let phys = vm.alloc_and_map_page(page_va, writable, executable)?;
             let copy_start = page_va.max(seg_start);
             let copy_end = (page_va + PAGE_SIZE).min(seg_start + seg.filesz as usize);
             if copy_start < copy_end {
@@ -797,14 +979,14 @@ pub unsafe fn load_elf(
         }
     }
 
-    proc.brk_base = max_end;
-    proc.brk_cur = max_end;
-    proc.brk_limit = max_end.saturating_add(16 * 1024 * 1024);
+    vm.brk_base = max_end;
+    vm.brk_cur = max_end;
+    vm.brk_limit = max_end.saturating_add(16 * 1024 * 1024);
 
     // Map 32 KiB user stack at 0x7fff_ff00_0000..0x7fff_ff00_8000 (RW, NX).
     let mut stack_phys = [0usize; USER_STACK_PAGES];
     for (i, slot) in stack_phys.iter_mut().enumerate() {
-        *slot = proc.alloc_and_map_page(USER_STACK_BASE + i * PAGE_SIZE, true, false)?;
+        *slot = vm.alloc_and_map_page(USER_STACK_BASE + i * PAGE_SIZE, true, false)?;
     }
 
     // Populate SysV x86-64 initial stack: strings + AT_RANDOM + auxv + envp + argv + argc.
@@ -861,7 +1043,7 @@ pub unsafe fn load_elf(
     if sp < USER_STACK_BASE {
         return Err("stack overflow");
     }
-    proc.initial_rsp = sp as u64;
+    let initial_rsp = sp as u64;
 
     let mut cur = sp;
     write_stack_u64(&stack_phys, cur, argv.len() as u64);
@@ -883,9 +1065,14 @@ pub unsafe fn load_elf(
         write_stack_u64(&stack_phys, cur + 8, v);
         cur += 16;
     }
-    debug_assert_eq!(proc.initial_rsp % 16, 0);
+    debug_assert_eq!(initial_rsp % 16, 0);
 
-    Ok(proc)
+    Ok(ElfProcess {
+        root_pml4,
+        entry: img.entry,
+        initial_rsp,
+        vm: Arc::new(SpinMutex::new(vm)),
+    })
 }
 
 #[cfg(user_probe)]

@@ -1,5 +1,5 @@
-//! Restricted two-CPU xAPIC transport for QEMU TCG. The boot CPU owns
-//! device I/O. A second CPU drains queued loopback work, then halts.
+//! Multi-CPU xAPIC transport for QEMU TCG. BSP owns legacy PIC & device I/O;
+//! AP1 runs a full IDT with exception/syscall/preemption support.
 use crate::{
     hal::{idle, log, ticks, Pool},
     net,
@@ -7,7 +7,7 @@ use crate::{
 use core::{
     arch::{asm, global_asm, x86_64::__cpuid},
     ptr::{read_volatile, write_volatile},
-    sync::atomic::{AtomicU32, Ordering::*},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*},
 };
 static STATE: AtomicU32 = AtomicU32::new(0);
 static CROSS_REQ: AtomicU32 = AtomicU32::new(0);
@@ -15,6 +15,12 @@ static CROSS_CH: AtomicU32 = AtomicU32::new(u32::MAX);
 static mut AP_IDT: [u128; 256] = [0; 256];
 static mut AP_IST1: usize = 0;
 static mut AP_RSP0: usize = 0;
+static TLB_SHOOTDOWN_LOCK: AtomicBool = AtomicBool::new(false);
+static TLB_SHOOTDOWN_CR3: AtomicUsize = AtomicUsize::new(0);
+static TLB_SHOOTDOWN_VA: AtomicUsize = AtomicUsize::new(0);
+static TLB_SHOOTDOWN_END: AtomicUsize = AtomicUsize::new(0);
+static TLB_SHOOTDOWN_ACK: [AtomicU32; crate::segments::MAX_CPUS] =
+    [const { AtomicU32::new(0) }; crate::segments::MAX_CPUS];
 pub fn online() -> bool {
     STATE.load(Acquire) == 1
 }
@@ -24,7 +30,7 @@ pub fn supported() -> bool {
     id.ebx == u32::from_le_bytes(*b"TCGT")
         && id.ecx == u32::from_le_bytes(*b"CGTC")
         && id.edx == u32::from_le_bytes(*b"GTCG")
-        && (info.ebx >> 16) & 255 == 2
+        && (info.ebx >> 16) & 255 >= 2
         && info.ebx >> 24 == 0
         && info.edx & 512 != 0
 }
@@ -76,6 +82,39 @@ global_asm!(
     ".global spurious",
     "spurious:",
     "iretq",
+    ".global tlb_shootdown_isr",
+    "tlb_shootdown_isr:",
+    "push rax",
+    "push rcx",
+    "push rdx",
+    "push rbx",
+    "push rsi",
+    "push rdi",
+    "push r8",
+    "push r9",
+    "push r10",
+    "push r11",
+    // An IPI can interrupt user code. Save SIMD/x87 registers before the
+    // Rust call, with 32 bytes of Win64 shadow space and 8 bytes of padding.
+    "sub rsp,552",
+    "fxsave64 [rsp+32]",
+    "cld",
+    "call tlb_shootdown_handler",
+    "fxrstor64 [rsp+32]",
+    "add rsp,552",
+    "mov eax,0xfee000b0",
+    "mov dword ptr [rax],0",
+    "pop r11",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rdi",
+    "pop rsi",
+    "pop rbx",
+    "pop rdx",
+    "pop rcx",
+    "pop rax",
+    "iretq",
     ".global ap_fault",
     "ap_fault:",
     "mov al,33",
@@ -91,9 +130,82 @@ extern "C" {
     static long_entry: u8;
     fn ipi();
     fn spurious();
+    fn tlb_shootdown_isr();
     fn ap_fault();
 }
+#[no_mangle]
+unsafe extern "C" fn tlb_shootdown_handler() {
+    let cpu = crate::segments::cpu_idx();
+    let target_cr3 = TLB_SHOOTDOWN_CR3.load(Acquire);
+    let cur_cr3: usize;
+    asm!("mov {}, cr3", out(reg) cur_cr3);
+    if target_cr3 == 0 || (cur_cr3 & !4095) == target_cr3 {
+        let va = TLB_SHOOTDOWN_VA.load(Acquire);
+        let end = TLB_SHOOTDOWN_END.load(Acquire);
+        if va == 0 || end <= va || end.saturating_sub(va) > 32 * 4096 {
+            asm!("mov cr3, {}", in(reg) cur_cr3);
+        } else {
+            let mut p = va & !4095;
+            while p < end {
+                asm!("invlpg [{}]", in(reg) p);
+                p += 4096;
+            }
+        }
+    }
+    if cpu < crate::segments::MAX_CPUS {
+        TLB_SHOOTDOWN_ACK[cpu].store(1, Release);
+    }
+}
+pub unsafe fn tlb_shootdown(cr3: usize, start_va: usize, end_va: usize) {
+    if !online() {
+        return;
+    }
+    let saved_flags: usize;
+    asm!("pushfq; pop {}", out(reg) saved_flags);
+    // Keep the issuer on one CPU until all targets have acknowledged.
+    // A contender must still accept the current issuer's shootdown IPI.
+    loop {
+        asm!("cli");
+        if TLB_SHOOTDOWN_LOCK
+            .compare_exchange_weak(false, true, Acquire, Relaxed)
+            .is_ok()
+        {
+            break;
+        }
+        asm!("sti; pause");
+    }
+    let me = crate::segments::cpu_idx();
+    TLB_SHOOTDOWN_CR3.store(cr3 & !4095, Release);
+    TLB_SHOOTDOWN_VA.store(start_va, Release);
+    TLB_SHOOTDOWN_END.store(end_va, Release);
+    for cpu in 0..crate::segments::MAX_CPUS {
+        if cpu != me && crate::segments::cpu_to_apic(cpu).is_some() {
+            TLB_SHOOTDOWN_ACK[cpu].store(0, Release);
+        }
+    }
+    for cpu in 0..crate::segments::MAX_CPUS {
+        if cpu != me {
+            if let Some(apic_id) = crate::segments::cpu_to_apic(cpu) {
+                // Never wait for an acknowledgement of an unsent IPI.
+                assert!(send_to(apic_id, 0x40f2, 100_000), "TLB IPI delivery stalled");
+            }
+        }
+    }
+    for cpu in 0..crate::segments::MAX_CPUS {
+        if cpu != me && crate::segments::cpu_to_apic(cpu).is_some() {
+            while TLB_SHOOTDOWN_ACK[cpu].load(Acquire) == 0 {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    TLB_SHOOTDOWN_LOCK.store(false, Release);
+    if saved_flags & 0x200 != 0 {
+        asm!("sti");
+    }
+}
 pub unsafe fn prepare(page: usize, root: usize, pool: &mut Pool) {
+    crate::segments::register_apic(0, 0);
+    crate::segments::register_apic(1, 1);
     let code = &raw const ap_blob as usize;
     let size = &raw const ap_end as usize - code;
     assert!(size < 256);
@@ -111,23 +223,59 @@ pub unsafe fn prepare(page: usize, root: usize, pool: &mut Pool) {
     put(0x138, 0x00af9b000000ffff);
     put(0x140, 0x00cf93000000ffff);
 }
+#[repr(C, packed)]
+struct Idtr {
+    limit: u16,
+    base: u64,
+}
+unsafe fn install_bsp_ipi_vectors() {
+    let mut idtr = Idtr { limit: 0, base: 0 };
+    asm!("sidt [{}]", in(reg) &mut idtr);
+    let cs: u16;
+    asm!("mov {0:x}, cs", out(reg) cs);
+    let idt = idtr.base as *mut u128;
+    let encode = |addr: usize| -> u128 {
+        let a = addr as u128;
+        (a & 65535) | ((cs as u128) << 16) | (0x8e00u128 << 32) | ((a & !65535) << 32)
+    };
+    idt.add(241).write(encode(ipi as *const () as usize));
+    idt.add(242).write(encode(tlb_shootdown_isr as *const () as usize));
+    idt.add(255).write(encode(spurious as *const () as usize));
+}
 unsafe fn apic(r: usize, v: u32) {
     write_volatile((0xfee00000 + r) as *mut u32, v)
 }
-unsafe fn send(v: u32) {
-    for _ in 0..100000 {
+unsafe fn send_to(apic_id: u8, v: u32, max_spins: usize) -> bool {
+    for _ in 0..max_spins {
         if read_volatile(0xfee00300 as *const u32) & 4096 == 0 {
-            apic(0x310, 1 << 24);
+            apic(0x310, (apic_id as u32) << 24);
             apic(0x300, v);
-            return;
+            return true;
         }
         core::hint::spin_loop()
+    }
+    false
+}
+unsafe fn send(v: u32) {
+    send_to(1, v, 100000);
+}
+pub unsafe fn send_tick_ipi() {
+    if let Some(apic_id) = crate::segments::cpu_to_apic(1) {
+        send_to(apic_id, 0x40f0, 64);
+    }
+}
+pub fn notify_cpu(target_cpu: usize) {
+    if online() && target_cpu != crate::segments::cpu_idx() {
+        if let Some(apic_id) = crate::segments::cpu_to_apic(target_cpu) {
+            unsafe { send_to(apic_id, 0x40f1, 100000); }
+        }
     }
 }
 pub unsafe fn start(page: usize) {
     if page == 0 {
         return;
     }
+    install_bsp_ipi_vectors();
     log("AP_INIT\n");
     send(0xc500);
     let t = ticks();
@@ -172,25 +320,32 @@ pub unsafe fn start(page: usize) {
     }
 }
 pub fn notify() {
-    if online() {
-        unsafe { send(0x40f1) }
-    }
+    notify_cpu(1);
 }
 unsafe extern "C" fn secondary() -> ! {
     crate::segments::install(1, AP_IST1, AP_RSP0);
     for i in 0..256 {
-        let addr = match i {
-            241 => ipi as *const (),
-            255 => spurious as *const (),
-            _ => ap_fault as *const (),
-        } as u128;
-        AP_IDT[i] = (addr & 65535) | (8 << 16) | (0x8e00 << 32) | ((addr & !65535) << 32);
+        let (addr, gate) = match i {
+            0 | 6 => (crate::process::invalid_instruction as *const (), 0x8e01u128),
+            13 => (crate::process::protection_fault as *const (), 0x8e01u128),
+            14 => (crate::segments::page_fault as *const (), 0x8e01u128),
+            0..=31 => (ap_fault as *const (), 0x8e01u128),
+            128 => (crate::process::user_exit as *const (), 0xee00u128),
+            129 => (crate::task::yield_worker as *const (), 0x8e00u128),
+            240 => (crate::task::ap_tick as *const (), 0x8e00u128),
+            241 => (ipi as *const (), 0x8e00u128),
+            242 => (tlb_shootdown_isr as *const (), 0x8e00u128),
+            255 => (spurious as *const (), 0x8e00u128),
+            _ => (ap_fault as *const (), 0x8e00u128),
+        };
+        let a = addr as u128;
+        AP_IDT[i] = (a & 65535) | (8 << 16) | (gate << 32) | ((a & !65535) << 32);
     }
     let desc = [4095u64 | ((&raw const AP_IDT as u64) << 16), 0];
     asm!("lidt [{}]",in(reg)&desc);
     apic(0x80, 0);
     apic(0xf0, 0x1ff);
-    if __cpuid(1).ebx >> 24 != 1 || STATE.compare_exchange(0, 1, AcqRel, Acquire).is_err() {
+    if (__cpuid(1).ebx >> 24) != 1 || STATE.compare_exchange(0, 1, AcqRel, Acquire).is_err() {
         loop {
             asm!("cli; hlt")
         }
@@ -212,8 +367,8 @@ unsafe extern "C" fn secondary() -> ! {
         } else if net::DONE.load(Acquire) < net::REQUEST.load(Acquire) {
             log("AP1_WORK\n");
             net::service()
-        } else if crate::sched::run_one_ap() {
-            // Executed one ready AP-affine kernel thread; re-check queues immediately.
+        } else if crate::sched::has_work(1) {
+            crate::sched::yield_now();
         } else {
             idle()
         }

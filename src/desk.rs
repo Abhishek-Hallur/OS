@@ -1,7 +1,9 @@
+mod compositor;
 mod files;
 mod panels;
 mod ui;
 use crate::{fs::*, gfx::*, hal::*};
+pub(super) use compositor::{DragOp, SnapPreview};
 use core::fmt::Write;
 pub(super) const BAR_H: i32 = 38;
 pub(super) const TITLE_H: i32 = 48;
@@ -125,7 +127,9 @@ pub struct Desk {
     windows: [Window; 11],
     order: [usize; 11],
     space: usize,
-    pub drag: Option<(i32, i32)>,
+    pub drag_op: DragOp,
+    pub damage: compositor::DamageTracker,
+    needs_full_compose: bool,
     hovered: usize,
 
     ram: usize,
@@ -138,6 +142,7 @@ pub struct Desk {
     doc: usize,
     cursor: usize,
     dirty_doc: bool,
+    writer_sel_all: bool,
     trash: bool,
     mode: u8,
     name: Text<24>,
@@ -158,6 +163,12 @@ pub struct Desk {
     set_scroll: i32,
     redraw_pending: bool,
     paint_blocked: [bool; 11],
+    dnd_pending: (u8, u8, u8, [u8; 96]),
+    did_resize: bool,
+    did_snap: bool,
+    resize_snap_logged: bool,
+    clipboard_had_set: bool,
+    last_damage_pct: u8,
 }
 impl Desk {
     pub fn new(ram: usize, mut store: crate::storage::Storage, width: i32, height: i32) -> Self {
@@ -188,7 +199,9 @@ impl Desk {
             }; 11],
             order: core::array::from_fn(|i| 10 - i),
             space: 0,
-            drag: None,
+            drag_op: DragOp::None,
+            damage: compositor::DamageTracker::new(w, h),
+            needs_full_compose: true,
             hovered: 11,
 
             ram,
@@ -201,6 +214,7 @@ impl Desk {
             doc: 0,
             cursor: 0,
             dirty_doc: false,
+            writer_sel_all: false,
             trash: false,
             mode: 0,
             name: Text::empty(),
@@ -221,6 +235,12 @@ impl Desk {
             set_scroll: 0,
             redraw_pending: false,
             paint_blocked: [false; 11],
+            dnd_pending: (0, 0, 0, [0; 96]),
+            did_resize: false,
+            did_snap: false,
+            resize_snap_logged: false,
+            clipboard_had_set: false,
+            last_damage_pct: 100,
         };
         if s.vol.enabled[0] {
             s.windows[0].desk = 0;
@@ -330,6 +350,8 @@ impl Desk {
             }
         }
         crate::process::invalidate_all_gui();
+        self.damage.mark_full();
+        self.needs_full_compose = true;
     }
     pub fn effective_scale(&self) -> usize {
         match self.vol.ui_scale {
@@ -358,6 +380,7 @@ impl Desk {
             if self.dirty_doc {
                 self.dirty_doc = false;
                 crate::process::invalidate_gui(1);
+                self.mark_app_client_damage(1);
             }
         } else {
             self.notice
@@ -370,6 +393,33 @@ impl Desk {
         let p = self.redraw_pending;
         self.redraw_pending = false;
         p
+    }
+    pub(super) fn mark_win_damage(&mut self, i: usize) {
+        if i < 11 {
+            let w = self.windows[i];
+            if w.desk == self.space {
+                self.damage.add_window_bounds(w.x, w.y, w.w, self.win_height(i));
+            }
+        }
+    }
+    pub(super) fn mark_app_client_damage(&mut self, i: usize) {
+        if i < 11 {
+            let w = self.windows[i];
+            if w.desk == self.space {
+                let wh = self.win_height(i);
+                self.damage.add(w.x + 1, w.y + TITLE_H, (w.w - 2).max(1), (wh - TITLE_H - 1).max(1));
+            }
+        }
+    }
+    pub(super) fn mark_dock_damage(&mut self) {
+        let (dx, dy, dw, dh) = self.dock_rect();
+        self.damage.add(dx - 24, dy - self.sc(48), dw + 48, dh + 60);
+    }
+    fn maybe_log_resize_snap(&mut self) {
+        if self.did_resize && self.did_snap && !self.resize_snap_logged {
+            self.resize_snap_logged = true;
+            log("RESIZE_SNAP_OK\n");
+        }
     }
     fn media(&self) -> Option<crate::media::Bitmaps> {
         let f = &self.vol.files[self.doc];
@@ -398,6 +448,7 @@ impl Desk {
             {
                 clear_history();
                 self.dirty_doc = false;
+                self.writer_sel_all = false;
                 self.doc = j;
                 self.cursor = 0
             } else {
@@ -406,6 +457,7 @@ impl Desk {
                 return;
             }
         }
+        self.mark_win_damage(i);
         let j = self.order.iter().position(|&n| n == i).unwrap();
         self.order[j..].rotate_left(1);
         let default_w = self.default_win_w();
@@ -431,6 +483,9 @@ impl Desk {
         w.minimized = false;
         w.desk = self.space;
         self.paint_blocked[i] = false;
+        self.mark_win_damage(i);
+        self.mark_dock_damage();
+        self.needs_full_compose = true;
         crate::process::invalidate_gui(i);
         crate::process::invalidate_gui(4);
         log(APPS[i]);
@@ -438,6 +493,7 @@ impl Desk {
     }
     fn close(&mut self, i: usize) {
         if i < 11 {
+            self.mark_win_damage(i);
             let w = &mut self.windows[i];
             w.desk = 2;
             w.minimized = false;
@@ -446,15 +502,31 @@ impl Desk {
             if i == 8 {
                 self.playing = false
             }
+            self.mark_dock_damage();
+            self.needs_full_compose = true;
             crate::process::invalidate_gui(4);
         }
     }
     fn minimize(&mut self, i: usize) {
         if i < 11 {
+            self.mark_win_damage(i);
             let w = &mut self.windows[i];
             w.desk = 2;
             w.minimized = true;
+            self.mark_dock_damage();
+            self.needs_full_compose = true;
             crate::process::invalidate_gui(4);
+        }
+    }
+    fn move_window_to_desk(&mut self, i: usize, target_desk: usize) {
+        if i < 11 && target_desk < 2 {
+            self.mark_win_damage(i);
+            self.windows[i].desk = target_desk;
+            self.mark_dock_damage();
+            self.needs_full_compose = true;
+            crate::process::invalidate_gui(i);
+            crate::process::invalidate_gui(4);
+            log("WIN_MOVE_DESK\n");
         }
     }
     fn maximized_bounds(&self) -> (i32, i32, i32, i32) {
@@ -466,6 +538,7 @@ impl Desk {
         if i >= 11 {
             return;
         }
+        self.mark_win_damage(i);
         let bounds = self.maximized_bounds();
         let w = &mut self.windows[i];
         if w.maximized {
@@ -482,26 +555,30 @@ impl Desk {
             w.maximized = true;
             log("WINDOW_MAXIMIZED\n");
         }
+        self.mark_win_damage(i);
+        self.needs_full_compose = true;
         self.paint_blocked[i] = false;
         crate::process::invalidate_gui(i);
     }
-    pub fn move_to(&mut self, x: i32, y: i32) {
+    pub fn move_to(&mut self, i: usize, x: i32, y: i32) {
         self.anim = 0;
-        let i = self.top();
         if i < 11 {
             if self.windows[i].maximized {
                 return;
             }
+            self.mark_win_damage(i);
             let min_y = self.sc(BAR_H).min(76) + 2;
             let max_y = (self.dock_rect().1 - TITLE_H - 12).max(min_y);
             let w = &mut self.windows[i];
             w.x = x.clamp(0, (self.w - w.w).max(0));
             w.y = y.clamp(min_y, max_y);
+            self.mark_win_damage(i);
+            self.needs_full_compose = true;
         }
     }
-    fn snap(&mut self, n: u8) {
-        let i = self.top();
+    fn snap_app(&mut self, i: usize, n: u8) {
         if i < 11 {
+            self.mark_win_damage(i);
             let bar = self.sc(BAR_H).min(76);
             let bottom = self.dock_rect().1;
             let half_w = ((self.w - 30) / 2).max(420).min(self.w - 20);
@@ -518,8 +595,16 @@ impl Desk {
                 _ => (self.w - full_w) / 2,
             };
             w.y = center_y;
+            self.mark_win_damage(i);
+            self.needs_full_compose = true;
             crate::process::invalidate_gui(i);
+            self.did_snap = true;
+            self.maybe_log_resize_snap();
         }
+    }
+    fn snap(&mut self, n: u8) {
+        let i = self.top();
+        self.snap_app(i, n);
     }
     fn open(&mut self, i: usize) {
         if self.vol.files[i].trash || self.vol.files[i].name.len == 0 {
@@ -530,6 +615,7 @@ impl Desk {
         if self.doc != i {
             clear_history();
             self.dirty_doc = false;
+            self.writer_sel_all = false;
         }
         self.doc = i;
         self.cursor = self.vol.files[i].data.len;
@@ -725,6 +811,12 @@ impl Desk {
                 fdl as u16
             };
         }
+        out.writer_sel_all = u8::from(self.writer_sel_all);
+        out.last_damage_pct = self.last_damage_pct;
+        out.dnd_kind = self.dnd_pending.0;
+        out.dnd_src = self.dnd_pending.1;
+        out.dnd_len = self.dnd_pending.2;
+        out.dnd_data = self.dnd_pending.3;
     }
     fn dispatch_gui(&mut self, app_id: usize, event_kind: u8, event_a: i32, event_b: i32) {
         if app_id >= 11 {
@@ -738,7 +830,34 @@ impl Desk {
         };
         match outcome {
             Ok(res) => {
+                if res.clipboard_updated {
+                    self.clipboard_had_set = true;
+                    log("CLIPBOARD_SET\n");
+                }
+                if res.clipboard_requested && self.clipboard_had_set {
+                    log("CLIPBOARD_OK\n");
+                }
+                for k in 0..res.damage_count {
+                    let (dx, dy, dw, dh) = res.damages[k];
+                    let win = self.windows[app_id];
+                    if win.desk == self.space {
+                        self.damage.add(
+                            win.x + dx as i32,
+                            win.y + TITLE_H + dy as i32,
+                            dw as i32,
+                            dh as i32,
+                        );
+                    }
+                }
                 for k in 0..res.intent_count {
+                    // Never clear a document on a failed, stale or partial copy.
+                    if res.intents[k].kind == crate::display_proto::INTENT_WRITER_CUT
+                        && (!res.clipboard_updated
+                            || crate::process::clipboard_get().0
+                                != self.vol.files[self.doc].data.str().as_bytes())
+                    {
+                        continue;
+                    }
                     self.apply_intent(app_id, &res.intents[k]);
                 }
             }
@@ -792,10 +911,12 @@ impl Desk {
                         self.cursor = nc;
                         self.vol.files[self.doc].data = updated;
                         self.dirty_doc = true;
+                        self.writer_sel_all = false;
                         if op == 0 {
                             log("EDIT\n");
                         }
                         crate::process::invalidate_gui(1);
+                        self.mark_app_client_damage(1);
                     }
                     Err(code) => {
                         self.notice.set(
@@ -810,6 +931,68 @@ impl Desk {
                     }
                 }
             }
+            INTENT_WRITER_SELECT_ALL => {
+                self.writer_sel_all = intent.a != 0;
+                crate::process::invalidate_gui(1);
+                self.mark_app_client_damage(1);
+            }
+            INTENT_WRITER_CUT => {
+                if self.vol.files[self.doc].locked {
+                    self.notice.set("Read only. Press P in Files to unlock.");
+                    self.raise(7);
+                    crate::process::invalidate_gui(7);
+                    return;
+                }
+                let prev_cursor = self.cursor;
+                let prev_data = self.vol.files[self.doc].data;
+                if prev_data.len > 0 {
+                    push_undo(prev_cursor, &prev_data);
+                    clear_redo();
+                    self.vol.files[self.doc].data.len = 0;
+                    self.cursor = 0;
+                    self.dirty_doc = true;
+                    self.writer_sel_all = false;
+                    log("EDIT\n");
+                    crate::process::invalidate_gui(1);
+                    self.mark_app_client_damage(1);
+                }
+            }
+            INTENT_WRITER_PASTE => {
+                if self.vol.files[self.doc].locked {
+                    self.notice.set("Read only. Press P in Files to unlock.");
+                    self.raise(7);
+                    crate::process::invalidate_gui(7);
+                    return;
+                }
+                let (clip, _) = crate::process::clipboard_get();
+                if clip.is_empty() {
+                    return;
+                }
+                let prev_cursor = self.cursor;
+                let prev_data = self.vol.files[self.doc].data;
+                push_undo(prev_cursor, &prev_data);
+                clear_redo();
+                if self.writer_sel_all {
+                    self.vol.files[self.doc].data.len = 0;
+                    self.cursor = 0;
+                    self.writer_sel_all = false;
+                }
+                let mut cur = self.cursor.min(self.vol.files[self.doc].data.len);
+                for &b in clip {
+                    if self.vol.files[self.doc].data.len >= 2048 {
+                        break;
+                    }
+                    if b.is_ascii_graphic() || b == 32 || b == 10 {
+                        self.vol.files[self.doc].data.insert(cur, b);
+                        cur += 1;
+                    }
+                }
+                self.cursor = cur;
+                self.dirty_doc = true;
+                log("EDIT\n");
+                crate::process::invalidate_gui(1);
+                self.mark_app_client_damage(1);
+            }
             INTENT_WRITER_UNDO => {
                 if self.vol.files[self.doc].locked {
                     self.notice.set("Read only. Press P in Files to unlock.");
@@ -823,8 +1006,10 @@ impl Desk {
                     self.cursor = uc.min(udata.len);
                     f.data = udata;
                     self.dirty_doc = true;
+                    self.writer_sel_all = false;
                     log("UNDO\n");
                     crate::process::invalidate_gui(1);
+                    self.mark_app_client_damage(1);
                 }
             }
             INTENT_WRITER_REDO => {
@@ -840,8 +1025,10 @@ impl Desk {
                     self.cursor = rc.min(rdata.len);
                     f.data = rdata;
                     self.dirty_doc = true;
+                    self.writer_sel_all = false;
                     log("REDO\n");
                     crate::process::invalidate_gui(1);
+                    self.mark_app_client_damage(1);
                 }
             }
             INTENT_WRITER_SAVE => {
@@ -849,7 +1036,11 @@ impl Desk {
                 self.save();
                 if self.store.status() != "Local disk" {
                     self.notice.set("No disk save. Changes are in memory only.");
+                    if self.windows[7].desk == self.space && self.top() != 7 {
+                        self.needs_full_compose = true;
+                    }
                     crate::process::invalidate_gui(7);
+                    self.mark_app_client_damage(7);
                 } else if !self.dirty_doc {
                     self.notice.set(
                         fmt(format_args!(
@@ -859,26 +1050,75 @@ impl Desk {
                         ))
                         .str(),
                     );
+                    if self.windows[7].desk == self.space && self.top() != 7 {
+                        self.needs_full_compose = true;
+                    }
                     crate::process::invalidate_gui(7);
+                    self.mark_app_client_damage(7);
                 }
                 crate::process::invalidate_gui(1);
+                self.mark_app_client_damage(1);
             }
             INTENT_WRITER_SET_CURSOR => {
                 self.cursor = (intent.a as usize).min(self.vol.files[self.doc].data.len);
+                self.writer_sel_all = false;
                 crate::process::invalidate_gui(1);
+                self.mark_app_client_damage(1);
             }
             INTENT_FILE_KEY => {
                 self.apply_file_key(intent.a as u8);
                 crate::process::invalidate_all_gui();
+                self.mark_app_client_damage(0);
+                self.mark_app_client_damage(1);
+                self.mark_app_client_damage(10);
             }
             INTENT_FILE_SELECT => {
                 self.apply_file_select(intent.a as usize);
                 crate::process::invalidate_gui(0);
+                self.mark_app_client_damage(0);
             }
             INTENT_FILE_NAME_EDIT => {
                 let dlen = (intent.data_len as usize).min(24);
                 self.apply_file_name_edit(intent.a as u8, &intent.data[..dlen]);
                 crate::process::invalidate_gui(0);
+                self.mark_app_client_damage(0);
+            }
+            INTENT_FILE_PASTE => {
+                let (clip, _) = crate::process::clipboard_get();
+                if let Ok(clip_str) = core::str::from_utf8(clip) {
+                    if let Some(src_idx) = self.vol.find(clip_str).filter(|&i| !self.vol.files[i].trash) {
+                        let data = self.vol.files[src_idx].data;
+                        let mut cp_name = Text::<24>::empty();
+                        cp_name.set(clip_str);
+                        let _ = write!(cp_name, "_cp");
+                        if !self.vol.valid(cp_name.str()) {
+                            for n in 1..=9 {
+                                cp_name.set(fmt(format_args!("Copy{}.txt", n)).str());
+                                if self.vol.valid(cp_name.str()) {
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(new_idx) = self.vol.add(cp_name.str(), data.str()) {
+                            self.sel = new_idx;
+                            log("FILE\n");
+                        }
+                    } else if !clip_str.is_empty() {
+                        for n in 1..=9 {
+                            let cname = fmt(format_args!("Clip{}.txt", n));
+                            if self.vol.valid(cname.str()) {
+                                let preview = &clip_str[..clip_str.len().min(2048)];
+                                if let Some(new_idx) = self.vol.add(cname.str(), preview) {
+                                    self.sel = new_idx;
+                                    log("FILE\n");
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                crate::process::invalidate_all_gui();
+                self.mark_app_client_damage(0);
             }
             INTENT_TERMINAL_EXEC => {
                 let dlen = (intent.data_len as usize).min(64);
@@ -887,6 +1127,7 @@ impl Desk {
                 }
                 self.shell();
                 crate::process::invalidate_all_gui();
+                self.mark_app_client_damage(2);
             }
             INTENT_TERMINAL_CMD_EDIT => {
                 let dlen = (intent.data_len as usize).min(64);
@@ -894,6 +1135,7 @@ impl Desk {
                     if s.bytes().all(|b| (32..127).contains(&b)) {
                         self.cmd.set(s);
                         crate::process::invalidate_gui(2);
+                        self.mark_app_client_damage(2);
                     }
                 }
             }
@@ -902,19 +1144,24 @@ impl Desk {
                     self.vol.theme = intent.b as usize;
                     log("THEME\n");
                     crate::process::invalidate_all_gui();
+                    self.damage.mark_full();
+                    self.needs_full_compose = true;
                 }
                 2 => {
                     self.vol.reduced = !self.vol.reduced;
                     self.anim = 0;
                     crate::process::invalidate_all_gui();
+                    self.mark_app_client_damage(3);
                 }
                 3 => {
                     self.vol.large = !self.vol.large;
                     crate::process::invalidate_all_gui();
+                    self.mark_app_client_damage(3);
                 }
                 4 => {
                     self.set_scroll = (intent.b as i32).clamp(0, self.settings_scroll_max());
                     crate::process::invalidate_gui(3);
+                    self.mark_app_client_damage(3);
                 }
                 5 if intent.b <= 4 => {
                     self.vol.ui_scale = intent.b as u8;
@@ -922,6 +1169,8 @@ impl Desk {
                     self.set_scroll = self.set_scroll.min(self.settings_scroll_max());
                     log("SCALE\n");
                     crate::process::invalidate_all_gui();
+                    self.damage.mark_full();
+                    self.needs_full_compose = true;
                 }
                 6 => {
                     let col = intent.b as usize;
@@ -937,6 +1186,7 @@ impl Desk {
                             self.vol.pref_h = mh;
                             log("RES\n");
                             crate::process::invalidate_gui(3);
+                            self.mark_app_client_damage(3);
                         } else {
                             self.notice
                                 .set("Resolution was not saved. Check storage in Files.");
@@ -956,18 +1206,21 @@ impl Desk {
                         self.raise(target);
                     }
                     crate::process::invalidate_gui(4);
+                    self.mark_app_client_damage(4);
                 }
             }
             INTENT_SOFTWARE_ACTION => match intent.a {
                 1 => {
                     self.packages = !self.packages;
                     crate::process::invalidate_gui(5);
+                    self.mark_app_client_damage(5);
                 }
                 2 if self.packages && (intent.b as usize) < 2 => {
                     self.package(intent.b as usize);
                     crate::process::invalidate_gui(5);
                     crate::process::invalidate_gui(6);
                     crate::process::invalidate_gui(7);
+                    self.mark_app_client_damage(5);
                 }
                 3 if !self.packages => {
                     let row = intent.b as usize;
@@ -978,18 +1231,25 @@ impl Desk {
                         }
                         crate::process::invalidate_gui(5);
                         crate::process::invalidate_gui(4);
+                        self.mark_app_client_damage(5);
                     }
                 }
                 _ => {}
             },
+            INTENT_MONITOR_REFRESH => {
+                crate::process::invalidate_gui(6);
+                self.mark_app_client_damage(6);
+            }
             INTENT_ALERT_ACTION => match intent.a {
                 1 => {
                     self.notice.clear();
                     crate::process::invalidate_gui(7);
+                    self.mark_app_client_damage(7);
                 }
                 2 => {
                     self.notice.remove(intent.b as usize);
                     crate::process::invalidate_gui(7);
+                    self.mark_app_client_damage(7);
                 }
                 _ => {}
             },
@@ -1000,10 +1260,12 @@ impl Desk {
                             self.playing = !self.playing;
                             log("PLAYBACK\n");
                             crate::process::invalidate_gui(8);
+                            self.mark_app_client_damage(8);
                         }
                         2 => {
                             self.frame = (intent.b as u64) % m.frames();
                             crate::process::invalidate_gui(8);
+                            self.mark_app_client_damage(8);
                         }
                         _ => {}
                     }
@@ -1013,10 +1275,12 @@ impl Desk {
                 1 => {
                     self.vol.online = !self.vol.online;
                     crate::process::invalidate_all_gui();
+                    self.mark_app_client_damage(9);
                 }
                 2 if self.vol.online => {
                     crate::net::submit();
                     crate::process::invalidate_gui(9);
+                    self.mark_app_client_damage(9);
                 }
                 _ => {}
             },
@@ -1030,6 +1294,7 @@ impl Desk {
                     }
                     self.choice = intent.b as usize;
                     crate::process::invalidate_gui(10);
+                    self.mark_app_client_damage(10);
                 }
                 2 => {
                     self.launch(intent.b as usize);
@@ -1038,9 +1303,36 @@ impl Desk {
                 3 => {
                     self.choice = (intent.b as usize).min(18);
                     crate::process::invalidate_gui(10);
+                    self.mark_app_client_damage(10);
                 }
                 _ => {}
             },
+            INTENT_DND_OPEN_FILE => {
+                let dlen = (intent.data_len as usize).min(24);
+                if let Ok(name) = core::str::from_utf8(&intent.data[..dlen]) {
+                    if let Some(idx) = self.vol.find(name).filter(|&i| !self.vol.files[i].trash) {
+                        if app_id == 1 {
+                            self.open(idx);
+                            log("DND_OK\n");
+                        } else if app_id == 8 {
+                            self.doc = idx;
+                            self.playing = false;
+                            self.frame = 0;
+                            self.raise(8);
+                            log("DND_OK\n");
+                        } else if app_id == 2 {
+                            self.raise(2);
+                            log("DND_OK\n");
+                        }
+                    }
+                }
+            }
+            INTENT_OPEN_APP => {
+                let target = intent.a as usize;
+                if target < 11 {
+                    self.raise(target);
+                }
+            }
             INTENT_DESK_CLOSE_SELF => {
                 self.close(app_id);
             }
@@ -1165,7 +1457,7 @@ impl Desk {
                 self.action((c - 49) as usize);
                 return;
             }
-            self.panel = 0;
+            self.dismiss_panel();
             if c < 128 {
                 return;
             }
@@ -1176,6 +1468,8 @@ impl Desk {
             128..=137 => self.raise((c - 128) as usize),
             138 => {
                 self.space ^= 1;
+                self.damage.mark_full();
+                self.needs_full_compose = true;
                 log("DESK\n")
             }
             139 => {
@@ -1183,13 +1477,16 @@ impl Desk {
                 self.query.len = 0;
                 self.raise(10)
             }
-            9 => {
+            9 | 145 => {
                 if let Some(n) = self
                     .order
                     .into_iter()
                     .find(|&n| self.windows[n].desk == self.space)
                 {
-                    self.raise(n)
+                    if c == 145 {
+                        log("ALT_TAB\n");
+                    }
+                    self.raise(n);
                 }
             }
             12 => self.snap(1),
@@ -1203,6 +1500,7 @@ impl Desk {
     }
     pub fn click(&mut self, x: i32, y: i32) {
         log("CLICK\n");
+        self.drag_op = DragOp::None;
         if y < self.sc(BAR_H).min(76) {
             self.header_click(x);
             return;
@@ -1228,22 +1526,306 @@ impl Desk {
                 continue;
             }
             self.raise(i);
+            let cur_w = self.windows[i];
+            let cur_wh = self.win_height(i);
+            if !cur_w.maximized {
+                if let Some(edge) = compositor::hit_resize_edge(a, b, cur_w.w, cur_wh, TITLE_H) {
+                    self.drag_op = DragOp::Resize {
+                        app: i,
+                        edge,
+                        start_x: x,
+                        start_y: y,
+                        orig: (cur_w.x, cur_w.y, cur_w.w, cur_wh),
+                        changed: false,
+                    };
+                    break;
+                }
+            }
             if b < TITLE_H {
+                let desk_tag = if cur_w.desk == 0 { "Desk 01" } else { "Desk 02" };
+                let tag_w = Canvas::text_width_scaled(desk_tag, 0, self.effective_scale()) + 16;
                 if (12..34).contains(&a) {
                     self.close(i)
                 } else if (34..56).contains(&a) {
                     self.minimize(i)
                 } else if (56..78).contains(&a) {
                     self.toggle_max(i)
+                } else if a >= cur_w.w - tag_w - 16 && a < cur_w.w - 8 {
+                    self.move_window_to_desk(i, cur_w.desk ^ 1);
                 } else if !self.windows[i].maximized {
-                    self.drag = Some((a, b))
+                    self.drag_op = DragOp::Move {
+                        app: i,
+                        off_x: a,
+                        off_y: b,
+                        preview: SnapPreview::None,
+                    };
                 }
+            } else if i == 0 && self.mode == 0 && !self.trash {
+                // Check if click starts on a visible Files row (supports both click and DnD).
+                let sc = self.effective_scale() as i32;
+                let s = |v: i32| (v * sc + 50) / 100;
+                let foot_top = cur_wh - s(54);
+                let insp_w = (cur_w.w * 34 / 100).clamp(s(216).min(cur_w.w / 2), s(360).min(cur_w.w / 2));
+                let list_right = cur_w.w - insp_w - 28;
+                let list_y0 = s(56) + s(31) + s(13);
+                let row_step = s(36);
+                if b >= list_y0 && b < foot_top - 10 && a > 16 && a < list_right {
+                    let row = ((b - list_y0) / row_step) as usize;
+                    if let Some((j, _)) = self
+                        .vol
+                        .files
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| f.name.len > 0 && !f.trash)
+                        .nth(row)
+                    {
+                        let was_selected = self.sel == j;
+                        if !was_selected {
+                            self.apply_file_select(j);
+                            crate::process::invalidate_gui(0);
+                            self.mark_app_client_damage(0);
+                        }
+                        self.drag_op = DragOp::DndPending {
+                            src_app: 0,
+                            file_idx: j,
+                            start_x: x,
+                            start_y: y,
+                            was_selected,
+                        };
+                        break;
+                    }
+                }
+                self.dispatch_gui(i, crate::display_proto::EVENT_CLICK, a, b);
             } else {
                 self.dispatch_gui(i, crate::display_proto::EVENT_CLICK, a, b);
             }
             break;
         }
         self.ensure_valid_doc();
+    }
+    pub fn pointer_move(&mut self, mx: i32, my: i32) -> bool {
+        let bar_h = self.sc(BAR_H).min(76);
+        let dock_top = self.dock_rect().1;
+        match self.drag_op {
+            DragOp::None => false,
+            DragOp::Move {
+                app,
+                off_x,
+                off_y,
+                preview: old_prev,
+            } => {
+                if let Some((px, py, pw, ph)) =
+                    compositor::snap_preview_rect(old_prev, self.w, bar_h, dock_top)
+                {
+                    self.damage.add(px - 4, py - 4, pw + 8, ph + 8);
+                }
+                self.move_to(app, mx - off_x, my - off_y);
+                let new_prev = compositor::snap_zone_at(mx, my, self.w, bar_h);
+                if let Some((px, py, pw, ph)) =
+                    compositor::snap_preview_rect(new_prev, self.w, bar_h, dock_top)
+                {
+                    self.damage.add(px - 4, py - 4, pw + 8, ph + 8);
+                }
+                self.drag_op = DragOp::Move {
+                    app,
+                    off_x,
+                    off_y,
+                    preview: new_prev,
+                };
+                self.needs_full_compose = true;
+                true
+            }
+            DragOp::Resize {
+                app,
+                edge,
+                start_x,
+                start_y,
+                orig,
+                changed,
+            } => {
+                let min_y = bar_h + 2;
+                let max_bottom = (dock_top - 4).max(min_y + compositor::MIN_WIN_H);
+                let (nx, ny, nw, nh) = compositor::apply_resize(
+                    orig,
+                    edge,
+                    mx - start_x,
+                    my - start_y,
+                    min_y,
+                    max_bottom,
+                    self.w,
+                );
+                let w = self.windows[app];
+                let wh = self.win_height(app);
+                if (nx, ny, nw, nh) != (w.x, w.y, w.w, wh) {
+                    self.mark_win_damage(app);
+                    let win = &mut self.windows[app];
+                    win.x = nx;
+                    win.y = ny;
+                    win.w = nw;
+                    win.h = nh;
+                    win.maximized = false;
+                    self.mark_win_damage(app);
+                    self.needs_full_compose = true;
+                    crate::process::invalidate_gui(app);
+                    self.dispatch_gui(app, crate::display_proto::EVENT_WIN_GEOM, nw, nh);
+                    self.drag_op = DragOp::Resize {
+                        app,
+                        edge,
+                        start_x,
+                        start_y,
+                        orig,
+                        changed: true,
+                    };
+                    return true;
+                }
+                let _ = changed;
+                false
+            }
+            DragOp::DndPending {
+                src_app,
+                file_idx,
+                start_x,
+                start_y,
+                ..
+            } => {
+                if (mx - start_x).abs() + (my - start_y).abs() >= 6 {
+                    let f = &self.vol.files[file_idx];
+                    let mut name = [0u8; 24];
+                    let name_len = f.name.len.min(24);
+                    name[..name_len].copy_from_slice(&f.name.str().as_bytes()[..name_len]);
+                    self.damage.add(mx - 12, my - 12, 180, 44);
+                    self.needs_full_compose = true;
+                    self.drag_op = DragOp::DndActive {
+                        src_app,
+                        file_idx,
+                        cur_x: mx,
+                        cur_y: my,
+                        name,
+                        name_len,
+                    };
+                    true
+                } else {
+                    false
+                }
+            }
+            DragOp::DndActive {
+                src_app,
+                file_idx,
+                cur_x,
+                cur_y,
+                name,
+                name_len,
+            } => {
+                self.damage.add(cur_x - 12, cur_y - 12, 180, 44);
+                self.damage.add(mx - 12, my - 12, 180, 44);
+                self.needs_full_compose = true;
+                self.drag_op = DragOp::DndActive {
+                    src_app,
+                    file_idx,
+                    cur_x: mx,
+                    cur_y: my,
+                    name,
+                    name_len,
+                };
+                true
+            }
+        }
+    }
+    pub fn pointer_up(&mut self, mx: i32, my: i32) -> bool {
+        let op = self.drag_op;
+        self.drag_op = DragOp::None;
+        let bar_h = self.sc(BAR_H).min(76);
+        let dock_top = self.dock_rect().1;
+        match op {
+            DragOp::None => false,
+            DragOp::Move { app, preview, .. } => {
+                if preview != SnapPreview::None {
+                    if let Some((px, py, pw, ph)) =
+                        compositor::snap_preview_rect(preview, self.w, bar_h, dock_top)
+                    {
+                        self.damage.add(px - 4, py - 4, pw + 8, ph + 8);
+                    }
+                    match preview {
+                        SnapPreview::Left => self.snap_app(app, 1),
+                        SnapPreview::Right => self.snap_app(app, 2),
+                        SnapPreview::Maximize => self.toggle_max(app),
+                        SnapPreview::None => {}
+                    }
+                    log("WIN_SNAP\n");
+                    true
+                } else {
+                    false
+                }
+            }
+            DragOp::Resize { app, changed, .. } => {
+                if changed {
+                    log("WIN_RESIZE\n");
+                    self.did_resize = true;
+                    self.maybe_log_resize_snap();
+                    crate::process::invalidate_gui(app);
+                    self.mark_win_damage(app);
+                    self.needs_full_compose = true;
+                    true
+                } else {
+                    false
+                }
+            }
+            DragOp::DndPending {
+                file_idx,
+                was_selected,
+                ..
+            } => {
+                if was_selected && self.sel == file_idx {
+                    self.apply_file_key(13);
+                    crate::process::invalidate_all_gui();
+                    self.needs_full_compose = true;
+                    return true;
+                }
+                false
+            }
+            DragOp::DndActive {
+                src_app,
+                file_idx,
+                cur_x,
+                cur_y,
+                name,
+                name_len,
+            } => {
+                self.damage.add(cur_x - 12, cur_y - 12, 180, 44);
+                self.damage.add(mx - 12, my - 12, 180, 44);
+                self.needs_full_compose = true;
+                for dst_app in self.order.into_iter().rev() {
+                    if dst_app == src_app {
+                        continue;
+                    }
+                    let w = self.windows[dst_app];
+                    let wh = self.win_height(dst_app);
+                    if w.desk == self.space
+                        && mx >= w.x
+                        && mx < w.x + w.w
+                        && my >= w.y
+                        && my < w.y + wh
+                    {
+                        if matches!(dst_app, 1 | 2 | 8) && file_idx < 8 {
+                            let mut ddata = [0u8; 96];
+                            let n = name_len.min(24);
+                            ddata[..n].copy_from_slice(&name[..n]);
+                            self.dnd_pending = (1, src_app as u8, n as u8, ddata);
+                            self.dispatch_gui(
+                                dst_app,
+                                crate::display_proto::EVENT_DND,
+                                mx - w.x,
+                                my - w.y,
+                            );
+                            self.dnd_pending = (0, 0, 0, [0; 96]);
+                            self.ensure_valid_doc();
+                        }
+                        break;
+                    }
+                }
+                true
+            }
+        }
     }
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
         let prev = self.hovered;
@@ -1259,7 +1841,13 @@ impl Desk {
         } else {
             11
         };
-        prev != self.hovered
+        if prev != self.hovered {
+            self.mark_dock_damage();
+            self.needs_full_compose = true;
+            true
+        } else {
+            false
+        }
     }
     pub fn step(&mut self) -> bool {
         let t = ticks();
@@ -1278,15 +1866,34 @@ impl Desk {
                 self.playing = false
             }
         }
+        let top_win = self.top();
         if changed {
             crate::process::invalidate_gui(9);
+            if self.windows[9].desk == self.space {
+                self.mark_app_client_damage(9);
+                if top_win != 9 {
+                    self.needs_full_compose = true;
+                }
+            }
         }
         let mon_tick = t / 100 != prev / 100 && self.windows[6].desk == self.space;
         if mon_tick {
             crate::process::invalidate_gui(6);
+            self.mark_app_client_damage(6);
+            if top_win != 6 {
+                self.needs_full_compose = true;
+            }
         }
         if update && self.windows[8].desk == self.space {
             crate::process::invalidate_gui(8);
+            self.mark_app_client_damage(8);
+            if top_win != 8 {
+                self.needs_full_compose = true;
+            }
+        }
+        if prev < self.anim {
+            self.mark_win_damage(top_win);
+            self.needs_full_compose = true;
         }
         changed
             || mon_tick
@@ -1301,6 +1908,85 @@ impl Desk {
         let s = fmt(format_args!("{:02}:{:02}", t / 6000 % 100, t / 100 % 60));
         let tw = Canvas::text_width_scaled(s.str(), 0, g.scale_pct);
         g.text(cx + (cw - tw) / 2, cy + (ch - (18 * g.scale_pct as i32 / 100)).max(2) / 2, s.str(), 0, WHITE);
+    }
+    fn paint_client(&mut self, i: usize, g: &mut Canvas, x: i32, y: i32, w: i32, win_h: i32, bg: u32) {
+        let client_h = (win_h - TITLE_H).max(1);
+        if let Some((surf, sw, sh)) = crate::process::cached_gui_surface(i, w, client_h) {
+            g.blit_client_surface(x, y, w, win_h, surf, sw, sh, bg);
+        } else if !self.paint_blocked[i] {
+            let res = unsafe {
+                let snap = &mut *(&raw mut KERNEL_SNAP);
+                self.write_snapshot(snap, i, crate::display_proto::EVENT_PAINT, 0, 0);
+                crate::process::run_gui(i, snap)
+            };
+            match res {
+                Ok(out) => {
+                    for k in 0..out.damage_count {
+                        let (dx, dy, dw, dh) = out.damages[k];
+                        self.damage.add(x + dx as i32, y + TITLE_H + dy as i32, dw as i32, dh as i32);
+                    }
+                    if let Some(slot_idx) = out.surface_slot {
+                        if let Some((surf, sw, sh)) = crate::process::surface_pixels(slot_idx) {
+                            g.blit_client_surface(x, y, w, win_h, surf, sw, sh, bg);
+                        }
+                    }
+                }
+                Err(fault) => {
+                    self.notice.set(
+                        fmt(format_args!(
+                            "{} stopped ({}). Other windows unaffected.",
+                            APPS[i],
+                            crate::process::fault_label(fault)
+                        ))
+                        .str(),
+                    );
+                    self.paint_blocked[i] = true;
+                    if i != 7 {
+                        self.raise(7);
+                        crate::process::invalidate_gui(7);
+                        self.redraw_pending = true;
+                    }
+                }
+            }
+        }
+    }
+    pub fn draw_damaged(&mut self, g: &mut Canvas) {
+        let top_win = self.top();
+        let can_fast = !self.needs_full_compose
+            && !self.damage.is_full()
+            && self.panel == 0
+            && matches!(self.drag_op, DragOp::None)
+            && self.anim <= ticks()
+            && top_win < 11
+            && !self.paint_blocked[top_win];
+        if can_fast {
+            g.scale_pct = self.effective_scale();
+            self.frames += 1;
+            let win = self.windows[top_win];
+            let win_h = self.win_height(top_win);
+            let dark = self.vol.theme == 1 || top_win == 2;
+            let bg = if dark {
+                if top_win == 2 { 0x101524 } else { 0x161c30 }
+            } else {
+                0xf7f9fe
+            };
+            self.paint_client(top_win, g, win.x, win.y, win.w, win_h, bg);
+            return;
+        }
+        self.needs_full_compose = false;
+        self.draw(g);
+    }
+    pub fn flush_damage(&mut self, canvas: &Canvas, screen: &mut Screen) -> u32 {
+        let (pct, was_full) = self.damage.flush_to_screen(canvas, screen);
+        if pct > 0 {
+            self.last_damage_pct = pct.min(100) as u8;
+            if !was_full && pct < 100 {
+                log("DAMAGE_PCT ");
+                log_usize(pct as usize);
+                log("\n");
+            }
+        }
+        pct
     }
     pub fn draw(&mut self, g: &mut Canvas) {
         g.scale_pct = self.effective_scale();
@@ -1395,42 +2081,15 @@ impl Desk {
             );
 
             // Ring-3 GUI client rendering via SurfacePool + on-demand Paint fallback.
-            let client_h = (win_h - TITLE_H).max(1);
-            if let Some((surf, sw, sh)) = crate::process::cached_gui_surface(i, w, client_h) {
-                g.blit_client_surface(x, y, w, win_h, surf, sw, sh, bg);
-            } else if !self.paint_blocked[i] {
-                let res = unsafe {
-                    let snap = &mut *(&raw mut KERNEL_SNAP);
-                    self.write_snapshot(snap, i, crate::display_proto::EVENT_PAINT, 0, 0);
-                    crate::process::run_gui(i, snap)
-                };
-                match res {
-                    Ok(out) => {
-                        if let Some(slot_idx) = out.surface_slot {
-                            if let Some((surf, sw, sh)) = crate::process::surface_pixels(slot_idx) {
-                                g.blit_client_surface(x, y, w, win_h, surf, sw, sh, bg);
-                            }
-                        }
-                    }
-                    Err(fault) => {
-                        self.notice.set(
-                            fmt(format_args!(
-                                "{} stopped ({}). Other windows unaffected.",
-                                APPS[i],
-                                crate::process::fault_label(fault)
-                            ))
-                            .str(),
-                        );
-                        self.paint_blocked[i] = true;
-                        if i != 7 {
-                            self.raise(7);
-                            crate::process::invalidate_gui(7);
-                            self.redraw_pending = true;
-                        }
-                    }
-                }
-            }
+            self.paint_client(i, g, x, y, w, win_h, bg);
             ui::divider(g, x, y + TITLE_H, w, sub, if dark { 42 } else { 52 });
+        }
+        if let DragOp::Move { preview, .. } = self.drag_op {
+            if let Some((px, py, pw, ph)) =
+                compositor::snap_preview_rect(preview, self.w, self.sc(BAR_H).min(76), self.dock_rect().1)
+            {
+                g.border_rect(px, py, pw, ph, 16, 0x4b7ec9, 44, 0x9ec0ff, 210);
+            }
         }
         // Floating centered glass dock
         let (dx, dy, dw, dh) = self.dock_rect();
@@ -1479,5 +2138,20 @@ impl Desk {
             }
         }
         self.draw_panel(g);
+        if let DragOp::DndActive {
+            cur_x,
+            cur_y,
+            name,
+            name_len,
+            ..
+        } = self.drag_op
+        {
+            if let Ok(lbl) = core::str::from_utf8(&name[..name_len]) {
+                let pw = (Canvas::text_width_scaled(lbl, 0, g.scale_pct) + 24).clamp(64, 176);
+                let ph = self.sc(28);
+                g.border_rect(cur_x + 8, cur_y + 8, pw, ph, 8, 0x1b2744, 235, 0x9ec0ff, 210);
+                g.text(cur_x + 18, cur_y + 12, lbl, 0, WHITE);
+            }
+        }
     }
 }

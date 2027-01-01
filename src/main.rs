@@ -118,12 +118,17 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     smp::start(screen.trampoline);
     net::submit();
     #[cfg(user_probe)]
-    if !smp::online() {
-        while net::DONE.load(core::sync::atomic::Ordering::Acquire)
-            < net::REQUEST.load(core::sync::atomic::Ordering::Acquire)
-        {
-            idle();
+    {
+        if smp::online() {
+            process::probe_smp();
+        } else {
+            while net::DONE.load(core::sync::atomic::Ordering::Acquire)
+                < net::REQUEST.load(core::sync::atomic::Ordering::Acquire)
+            {
+                idle();
+            }
         }
+        crate::linux::probe_posix();
     }
     let canvas_pages = (w * h * 4).div_ceil(4096);
     let canvas_ptr = screen.pool.alloc(canvas_pages).unwrap() as *mut u32;
@@ -147,24 +152,27 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
             if c != 0 {
                 key = true;
                 ui.key(c);
-                dirty = true
+                dirty = true;
             }
             if !down && io.down {
                 ui.click(io.x, io.y);
-                dirty = true
-            }
-            if !io.down {
-                ui.drag = None
+                dirty = true;
+            } else if down && !io.down {
+                if (x, y) != (io.x, io.y) && ui.pointer_move(io.x, io.y) {
+                    dirty = true;
+                }
+                if ui.pointer_up(io.x, io.y) {
+                    dirty = true;
+                }
             }
         }
-        if let Some((a, b)) = ui.drag {
-            if (x, y) != (io.x, io.y) {
-                ui.move_to(io.x - a, io.y - b);
-                dirty = true
+        if io.down && (x, y) != (io.x, io.y) {
+            if ui.pointer_move(io.x, io.y) {
+                dirty = true;
             }
         }
         if dirty {
-            ui.save()
+            ui.save();
         }
         dirty |= ui.hover(io.x, io.y);
         dirty |= ui.step();
@@ -175,8 +183,17 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         let moved = (x, y) != (io.x, io.y);
         let resized = scale != prev_scale;
         if dirty {
-            ui.draw(&mut canvas);
-            canvas.show(&mut screen, 0, 0, w as i32, h as i32);
+            if moved || resized {
+                ui.damage
+                    .add(x, y, 24 * prev_scale as i32, 42 * prev_scale as i32);
+            }
+            if clock {
+                ui.clock(&mut canvas);
+                let (cx, cy, cw, ch) = ui.clock_rect();
+                ui.damage.add(cx, cy, cw, ch);
+            }
+            ui.draw_damaged(&mut canvas);
+            ui.flush_damage(&canvas, &mut screen);
             // Report the canvas actually copied to the screen, not a requested setting.
             if canvas.scale_pct != presented_scale {
                 presented_scale = canvas.scale_pct;
@@ -195,7 +212,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
                 canvas.show(&mut screen, cx, cy, cw, ch)
             }
             if moved || resized {
-                canvas.show(&mut screen, x, y, 24 * prev_scale, 42 * prev_scale)
+                canvas.show(&mut screen, x, y, 24 * prev_scale as i32, 42 * prev_scale as i32)
             }
         }
         if clock || dirty || moved || resized {

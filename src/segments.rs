@@ -1,7 +1,9 @@
 //! Private per-CPU long-mode segments. Each CPU gets its own GDT, TSS and
 //! IST1 emergency stack so faults and ring-3 traps never share stack memory.
 use crate::hal::log;
-use core::arch::{asm, global_asm};
+use core::arch::{asm, global_asm, x86_64::__cpuid};
+
+pub const MAX_CPUS: usize = 8;
 
 const BASE_GDT: [u64; 7] = [
     0,
@@ -12,9 +14,22 @@ const BASE_GDT: [u64; 7] = [
     0x00cff2000000ffff,
     0x00affa000000ffff,
 ];
-static mut GDT: [[u64; 7]; 2] = [BASE_GDT; 2];
-static mut TSS: [[u8; 104]; 2] = [[0; 104]; 2];
-static mut EMERGENCY: [usize; 2] = [0; 2];
+static mut GDT: [[u64; 7]; MAX_CPUS] = [BASE_GDT; MAX_CPUS];
+static mut TSS: [[u8; 104]; MAX_CPUS] = [[0; 104]; MAX_CPUS];
+static mut EMERGENCY: [usize; MAX_CPUS] = [0; MAX_CPUS];
+static mut HOME_RSP0: [usize; MAX_CPUS] = [0; MAX_CPUS];
+
+#[no_mangle]
+pub static mut APIC_TO_CPU: [u8; 256] = {
+    let mut t = [0xffu8; 256];
+    t[0] = 0;
+    t
+};
+static mut CPU_TO_APIC: [u8; MAX_CPUS] = {
+    let mut t = [0xffu8; MAX_CPUS];
+    t[0] = 0;
+    t
+};
 
 const IA32_EFER: u32 = 0xC000_0080;
 const IA32_STAR: u32 = 0xC000_0081;
@@ -23,6 +38,50 @@ const IA32_FMASK: u32 = 0xC000_0084;
 pub const IA32_FS_BASE: u32 = 0xC000_0100;
 pub const IA32_GS_BASE: u32 = 0xC000_0101;
 pub const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+
+pub unsafe fn register_apic(apic_id: u8, cpu: usize) {
+    if cpu < MAX_CPUS {
+        (&mut *(&raw mut APIC_TO_CPU))[apic_id as usize] = cpu as u8;
+        (&mut *(&raw mut CPU_TO_APIC))[cpu] = apic_id;
+    }
+}
+
+#[inline]
+pub fn cpu_idx() -> usize {
+    let apic_id = (__cpuid(1).ebx >> 24) as usize & 0xff;
+    let idx = unsafe { (&*(&raw const APIC_TO_CPU))[apic_id] as usize };
+    if idx < MAX_CPUS {
+        idx
+    } else {
+        0
+    }
+}
+
+#[inline]
+pub fn cpu_to_apic(cpu: usize) -> Option<u8> {
+    if cpu >= MAX_CPUS {
+        return None;
+    }
+    let apic = unsafe { (&*(&raw const CPU_TO_APIC))[cpu] };
+    (apic != 0xff).then_some(apic)
+}
+
+#[inline]
+pub unsafe fn set_rsp0(cpu: usize, rsp0: usize) {
+    if cpu < MAX_CPUS {
+        let base = (&raw mut TSS[cpu]) as usize;
+        ((base + 4) as *mut usize).write_unaligned(rsp0);
+    }
+}
+
+#[inline]
+pub fn home_rsp0(cpu: usize) -> usize {
+    if cpu < MAX_CPUS {
+        unsafe { (&*(&raw const HOME_RSP0))[cpu] }
+    } else {
+        0
+    }
+}
 
 #[inline]
 pub unsafe fn rdmsr(msr: u32) -> u64 {
@@ -51,22 +110,23 @@ pub unsafe fn init_syscall_msrs() {
     wrmsr(IA32_KERNEL_GS_BASE, 0);
 }
 
-pub unsafe fn ranges() -> [(usize, usize); 4] {
-    let e0 = EMERGENCY[0];
-    let e1 = EMERGENCY[1];
-    let t0 = (&raw const TSS[0]) as usize;
-    let t1 = (&raw const TSS[1]) as usize;
-    [
-        (e0, if e0 != 0 { e0 + 16384 } else { 0 }),
-        (e1, if e1 != 0 { e1 + 16384 } else { 0 }),
-        (t0, t0 + 104),
-        (t1, t1 + 104),
-    ]
+pub unsafe fn ranges() -> [(usize, usize); MAX_CPUS * 2] {
+    let mut out = [(0usize, 0usize); MAX_CPUS * 2];
+    for c in 0..MAX_CPUS {
+        let e = EMERGENCY[c];
+        let t = (&raw const TSS[c]) as usize;
+        out[c * 2] = (e, if e != 0 { e + 16384 } else { 0 });
+        out[c * 2 + 1] = (t, t + 104);
+    }
+    out
 }
 
 pub unsafe fn install(cpu: usize, stack: usize, rsp0: usize) {
-    assert!(cpu < 2);
+    assert!(cpu < MAX_CPUS);
+    let apic_id = (__cpuid(1).ebx >> 24) as u8;
+    register_apic(apic_id, cpu);
     EMERGENCY[cpu] = stack;
+    HOME_RSP0[cpu] = rsp0;
     let base = (&raw mut TSS[cpu]) as u64;
     ((base + 4) as *mut usize).write_unaligned(rsp0);
     ((base + 36) as *mut usize).write_unaligned(stack + 16384);
@@ -80,9 +140,13 @@ pub unsafe fn install(cpu: usize, stack: usize, rsp0: usize) {
         "xor eax,eax","mov fs,ax","mov gs,ax","mov ax,24","ltr ax",
         table=in(reg)&desc,out("rax")_);
     init_syscall_msrs();
+    wrmsr(
+        IA32_KERNEL_GS_BASE,
+        (&raw const crate::process::CPU_FRAMES[cpu]) as usize as u64,
+    );
     if cpu == 0 {
         log("GDT\n")
-    } else {
+    } else if cpu == 1 {
         log("AP1_TSS\n")
     }
 }

@@ -10,6 +10,22 @@ Completed the handoff policy update in the user-level Codex instructions and thi
 
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
+## Resumed after Antigravity
+
+First checkpoint after repairs. Earlier out/check-03.log ended at child wait assertion 77. Fixed premature reaping, separated PID and status checks, forced a real child fault load. Single-job isolation build succeeded. elf_posix_test.py --smp 1 and --smp 2 passed on that intermediate binary (out/resume-elf.log, out/resume-smp.log). This is a freestanding Rust ELF probe, not a linked musl program. Remaining edits to SMP, FsV2, GUI and probes require a clean CI build and VM acceptance.
+
+Uncommitted work over e535859 includes new GUI SDK and 11 app files replacing shared GUI sources, compositor, process/SMP, ELF/Linux ABI, storage and four Python tests. Preserve all changes. Build, VM boot and new tests unverified. Audit build wiring first, use hosted VM checks, no stress testing or disturbance of saved VirtualBox VM.
+
+## VirtualBox boot request
+
+Stop request complete. VirtualBox reported Luma-20270101-185715 already saved and no running VMs. Resume the existing VM to recover the saved session.
+
+Boot completed in VirtualBox 7.2.24. VM Luma-20270101-185715 registered with the open Manager under out/vbox-luma, left running with 1 vCPU capped at 35%, 256 MiB RAM, no network or writable guest disk. EFI loaded luma_kernel.efi around 19 seconds. Verified 1920x1080 desktop and Files in out/vbox-luma/desktop.png after the early capture. RAM-only changes are volatile. Input and persistence untested. Reuse existing VM. Earlier installer notes below are historical.
+
+At e535859 VirtualBox was absent. User authorized official installer and required driver only. Oracle 7.2.24 Windows installer under ignored out/vbox-luma passed Oracle SHA256 and Windows signature verification. Local out/Luma-0.3.iso passed python -B verify.py with SHA256 `3c2c3644293bfa99d5d25560725ed6da46dd9bcccd869ef7fc62b838bee52de5`, distinct from CI. Pending isolated EFI VM boot with limited resources and no networking, passthrough or shared folders.
+
+Automatic policy blocked launching the elevated installer before execution. VirtualBox still absent. No VM booted. User must install Oracle VirtualBox core manually. Then run `pwsh -NoProfile -File out/vbox-luma/Boot-Luma.ps1` and inspect the captured PNG for the desktop. The local launcher passed syntax parsing only. It uses a hash-checked ISO copy, 1 vCPU capped at 35%, 256 MiB and no writable guest disk. All preparation files are ignored and local only.
+
 ## Integration completed on main
 
 GitHub main advanced from 34cd1e0 to 13e05ea by fast-forward. Verified both remote heads at that revision before this documentation update. All eight incoming commits through 5288f24 and 28 archived reports in 97f71fa are preserved. The review fixes cover GUI permissions, Writer history, Cargo setup and partial Linux ABI behavior.

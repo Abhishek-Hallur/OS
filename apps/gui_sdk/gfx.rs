@@ -2,6 +2,7 @@
 
 use core::fmt::{Arguments, Write};
 
+pub const TITLE_H: i32 = 48;
 pub const WHITE: u32 = 0xffffff;
 pub const ACC: [u32; 11] = [
     0x4b7ec9, 0xc79248, 0x36435e, 0x6b6fc8, 0x2e8e8b, 0x9c6282, 0x2f856e, 0xc0725a, 0x7c62b8,
@@ -21,6 +22,70 @@ pub struct GlyphEntry {
 }
 
 const ATLAS_ENTRIES: usize = 3 * 95;
+pub const ATLAS_VA: usize = 0x1_00A0_0000;
+pub const ATLAS_BYTES: usize = 128 * 4096;
+
+pub fn app_name(i: usize) -> &'static str {
+    match i {
+        0 => "Files",
+        1 => "Writer",
+        2 => "Terminal",
+        3 => "Settings",
+        4 => "Tasks",
+        5 => "Software",
+        6 => "Monitor",
+        7 => "Alerts",
+        8 => "Player",
+        9 => "Network",
+        _ => "Search",
+    }
+}
+
+pub fn fault_label(code: u8) -> &'static str {
+    match code {
+        0 => "ok",
+        2 => "invalid instruction",
+        3 => "protection fault",
+        4 => "memory fault",
+        5 => "timeout",
+        _ => "stopped",
+    }
+}
+
+pub fn theme_accent(theme: u8, dark: bool) -> u32 {
+    match (theme, dark) {
+        (2, false) => 0x1c7c85,
+        (2, true) => 0x5dd4c7,
+        (_, true) => 0x8bb4ff,
+        _ => 0x3458c9,
+    }
+}
+
+pub fn client_bg(app_id: u8, theme: u8) -> u32 {
+    let dark = theme == 1 || app_id == 2;
+    if dark {
+        if app_id == 2 {
+            0x101524
+        } else {
+            0x161c30
+        }
+    } else {
+        0xf7f9fe
+    }
+}
+
+pub fn atlas_text_width(s: &str, z: usize) -> i32 {
+    let atlas = unsafe { core::slice::from_raw_parts(ATLAS_VA as *const u8, ATLAS_BYTES) };
+    let z = z.min(2);
+    let base = atlas.as_ptr() as *const GlyphEntry;
+    let mut w = 0i32;
+    for b in s.bytes() {
+        let ch_idx = (b.clamp(32, 126) - 32) as usize;
+        let ge = unsafe { *base.add(z * 95 + ch_idx) };
+        w += ge.advance as i32;
+    }
+    w
+}
 
 #[derive(Clone, Copy)]
 pub struct FmtBuf<const N: usize> {
@@ -154,6 +219,17 @@ impl<'a> Surface<'a> {
             w += self.glyph_entry(z, b).advance as i32;
         }
         w
+    }
+
+    pub fn fit<'s>(&self, s: &'s str, max: i32) -> &'s str {
+        let mut width = 0;
+        for (i, b) in s.bytes().enumerate() {
+            width += self.glyph_entry(0, b).advance as i32;
+            if width > max {
+                return &s[..i];
+            }
+        }
+        s
     }
 
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32, t: u32) {
@@ -472,5 +548,123 @@ impl<'a> Surface<'a> {
         );
         let kx = if on { x + w - knob - 3 } else { x + 3 };
         self.rect(kx, y + 3, knob, knob, knob / 2, WHITE, 256);
+    }
+
+    pub fn vector_badge(&mut self, x: i32, y: i32, sz: i32, fill: u32, fg: u32, kind: u8) {
+        self.border_rect(x, y, sz, sz, (sz / 4).max(3), fill, 256, WHITE, 46);
+        let cx = x + sz / 2;
+        let cy = y + sz / 2;
+        match kind {
+            // Document / File
+            0 => {
+                let bw = (sz / 2).max(6);
+                let bh = (sz * 5 / 8).max(8);
+                self.rect(cx - bw / 2, cy - bh / 2, bw, bh, 2, fg, 220);
+                self.rect(cx - bw / 2 + 2, cy - bh / 4, (bw - 4).max(2), 2, 1, fill, 220);
+                self.rect(cx - bw / 2 + 2, cy + 1, (bw - 4).max(2), 2, 1, fill, 220);
+            }
+            // Play triangle
+            1 => {
+                let half = (sz / 4).max(3);
+                for dy in -half..=half {
+                    let span = ((half - dy.abs()) * 2 + 1).max(1);
+                    self.rect(cx - half / 2, cy + dy, span, 1, 0, fg, 240);
+                }
+            }
+            // Search magnifier
+            2 => {
+                let r = (sz / 4).max(3);
+                self.border_rect(cx - r - 1, cy - r - 1, r * 2, r * 2, r, fg, 0, fg, 240);
+                self.rect(cx + r / 2, cy + r / 2, (sz / 5).max(3), 2, 1, fg, 240);
+            }
+            // Lock / Status dot
+            _ => {
+                let d = (sz / 3).max(4);
+                self.rect(cx - d / 2, cy - d / 2, d, d, d / 2, fg, 240);
+            }
+        }
+    }
+}
+
+pub struct Bitmaps {
+    pub width: usize,
+    pub height: usize,
+    pub count: usize,
+    pub pixels: [u8; 2048],
+}
+
+impl Bitmaps {
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut words = s.lines().flat_map(|line| {
+            line.split('#')
+                .next()
+                .unwrap_or("")
+                .split_ascii_whitespace()
+        });
+        let mut result = Self {
+            width: 0,
+            height: 0,
+            count: 0,
+            pixels: [0; 2048],
+        };
+        let mut i = 0;
+        while let Some(tag) = words.next() {
+            if tag != "P1" && tag != "p1" {
+                return None;
+            }
+            let w = words.next()?.parse::<usize>().ok()?;
+            let h = words.next()?.parse::<usize>().ok()?;
+            if !(1..=128).contains(&w) || !(1..=96).contains(&h) {
+                return None;
+            }
+            if i != 0 && (w != result.width || h != result.height) {
+                return None;
+            }
+            result.width = w;
+            result.height = h;
+            let end = i + w * h;
+            while i < end {
+                for b in words.next()?.bytes() {
+                    if i == end || !matches!(b, 48 | 49) {
+                        return None;
+                    }
+                    *result.pixels.get_mut(i)? = b - 48;
+                    i += 1;
+                }
+            }
+            result.count += 1;
+        }
+        if result.count == 0 {
+            None
+        } else {
+            Some(result)
+        }
+    }
+
+    pub fn frames(&self) -> u64 {
+        self.count as u64
+    }
+
+    pub fn paint(&self, g: &mut Surface, x: i32, y: i32, n: u64, max_w: usize, max_h: usize) {
+        let zoom = (max_w / self.width).min(max_h / self.height) as i32;
+        let x = x - self.width as i32 * zoom / 2;
+        let y = y - self.height as i32 * zoom / 2;
+        let first = (n % self.frames()) as usize * self.width * self.height;
+        for i in 0..self.width * self.height {
+            let color = if self.pixels[first + i] == 0 {
+                0xf4f6ff
+            } else {
+                0x101521
+            };
+            g.rect(
+                x + (i % self.width) as i32 * zoom,
+                y + (i / self.width) as i32 * zoom,
+                zoom,
+                zoom,
+                0,
+                color,
+                256,
+            );
+        }
     }
 }
