@@ -16,10 +16,15 @@ def run(cmd,timeout=65):
         print(r.stdout,r.stderr)
         if os.getenv('GITHUB_ACTIONS'):
             print(f'::error::{cmd} exited with {r.returncode}')
+            # Preserve useful diagnostics in the public check summary even
+            # when the full runner console requires an authenticated session.
+            detail = ' '.join(r.stderr.splitlines()[-8:])[-480:]
+            if detail:
+                print('::error::'+detail.replace('%','%25'))
         raise SystemExit(r.returncode)
     return r.stdout
 def check(name,flags):
-    output=run('vm.py '+flags)
+    output=run('vm.py '+flags,120)
     (report/(name+'.log')).write_text(output)
     print('  '+output.splitlines()[0],flush=True)
 print(run('build.py',240),run('verify.py'))

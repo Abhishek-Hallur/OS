@@ -3,11 +3,10 @@ from pathlib import Path
 import time
 from PIL import Image,ImageChops
 
-def test(send):
+def test(send,present_key):
     def keys(seq):
         for k in seq.split():
-            send('sendkey '+k+' 40')
-            time.sleep(.18)
+            present_key(k)
     def capture(label):
         path=Path('out')/(label+'.ppm')
         path.write_bytes(b'')

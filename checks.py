@@ -12,11 +12,10 @@ def win_pos(W, H, i):
     y = max(bar_h + 10, min(bar_h + area_h, bar_h + 14 + (i * 23) % spread_y))
     return x, y, default_w, win_h
 
-def regression(send,wait):
+def regression(send,present_key):
     def keys(seq):
         for c in seq.split():
-            send('sendkey '+c+' 35')
-            time.sleep(.14)
+            present_key(c)
     def snap(name):
         time.sleep(.35)
         send('screendump out/'+name+'.ppm')

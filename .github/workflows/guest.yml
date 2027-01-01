@@ -68,7 +68,7 @@ jobs:
           Get-Content reports/final.csv >> $env:GITHUB_STEP_SUMMARY
           Get-Content reports/idle.json >> $env:GITHUB_STEP_SUMMARY
       - name: Verify display changes and pointer input
-        if: always() && !cancelled() && steps.acceptance.outcome != 'skipped'
+        if: success() && steps.acceptance.outcome == 'success'
         run: |
           $failed = @()
           foreach ($case in 'scale_test.py','click_suite.py','nvram_test.py','matrix_test.py','res_1366_block_test.py') {

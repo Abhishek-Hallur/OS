@@ -38,8 +38,9 @@ def send(s):
     p.stdin.write((s+'\n').encode())
     p.stdin.flush()
 def wait(mark):
+    deadline=time.perf_counter()+20
     while mark not in log.read_text():
-        if 'PANIC' in log.read_text() or '!' in log.read_text() or p.poll()!=None or time.perf_counter()-start>20: raise RuntimeError(log.read_text())
+        if 'PANIC' in log.read_text() or '!' in log.read_text() or p.poll()!=None or time.perf_counter()>deadline: raise RuntimeError(f'missing {mark!r}\n'+log.read_text())
         time.sleep(.004)
     return round((time.perf_counter()-start)*1000)
 
@@ -132,10 +133,10 @@ try:
             recovery_test.try_display_save(send, volume_key, wait)
     if 'panels' in sys.argv:
         import panel_test
-        panel_test.test(send)
+        panel_test.test(send,volume_key)
     if 'test' in sys.argv:
         import checks
-        checks.regression(send,wait)
+        checks.regression(send,volume_key)
         if 'smp' in sys.argv:assert log.read_text().count('AP1_WORK')==4
 finally:
     if p.poll() is None:

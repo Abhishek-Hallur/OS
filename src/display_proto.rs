@@ -49,7 +49,14 @@ pub fn accepts_intent(app: usize, kind: u8) -> bool {
         INTENT_WRITER_EDIT..=INTENT_WRITER_SET_CURSOR => app == 1,
         INTENT_FILE_KEY..=INTENT_FILE_NAME_EDIT => app == 0,
         INTENT_TERMINAL_EXEC..=INTENT_TERMINAL_CMD_EDIT => app == 2,
-        INTENT_SETTINGS_ACTION..=INTENT_SEARCH_ACTION => app == 3 + (kind - INTENT_SETTINGS_ACTION) as usize,
+        INTENT_SETTINGS_ACTION => app == 3,
+        INTENT_TASK_ACTION => app == 4,
+        INTENT_SOFTWARE_ACTION => app == 5,
+        // Monitor (6) has no mutation operations.
+        INTENT_ALERT_ACTION => app == 7,
+        INTENT_PLAYER_ACTION => app == 8,
+        INTENT_NETWORK_ACTION => app == 9,
+        INTENT_SEARCH_ACTION => app == 10,
         INTENT_DESK_CLOSE_SELF => true,
         _ => false,
     }
@@ -337,6 +344,10 @@ pub unsafe fn tests() {
     }
     assert!(!accepts_intent(8, INTENT_WRITER_EDIT));
     assert!(!accepts_intent(10, INTENT_TERMINAL_EXEC));
+    assert!(!accepts_intent(6, INTENT_ALERT_ACTION));
+    assert!(accepts_intent(7, INTENT_ALERT_ACTION));
+    assert!(accepts_intent(8, INTENT_PLAYER_ACTION));
+    assert!(accepts_intent(9, INTENT_NETWORK_ACTION));
     assert!(!accepts_intent(11, INTENT_DESK_CLOSE_SELF));
     assert!(accepts_intent(10, INTENT_SEARCH_ACTION));
     let mut wire = [0u8; MAX_WIRE];
