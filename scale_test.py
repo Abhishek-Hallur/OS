@@ -2,6 +2,7 @@ import subprocess as sp
 import time
 import os
 import sys
+import atexit
 from pathlib import Path
 from PIL import Image
 
@@ -22,6 +23,12 @@ args = [
 p = sp.Popen(args, stdin=sp.PIPE, stdout=sp.DEVNULL, stderr=sp.PIPE,
              creationflags=sp.BELOW_NORMAL_PRIORITY_CLASS)
 
+@atexit.register
+def stop_guest():
+    if p.poll() is None:
+        p.kill()
+        p.wait()
+
 def wait_for(mark, timeout=15):
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < timeout:
@@ -37,6 +44,7 @@ def send(cmd):
     p.stdin.flush()
 
 wait_for('FRAME')
+wait_for('GOP 1920x1080 ')
 send('sendkey f4 35')
 wait_for('Settings')
 for _ in range(5):
@@ -46,21 +54,39 @@ time.sleep(0.25)
 send('screendump out/scale-100.ppm')
 time.sleep(0.25)
 
-# Pointer starts at (960, 540). 200% button is at x=1335, y=432 -> dx=+375, dy=-108
+# At the scroll limit, the 200% button is centered at (1335, 567).
 for _ in range(3):
-    send('mouse_move 125 -36')
+    send('mouse_move 125 9')
     time.sleep(0.1)
 time.sleep(0.15)
 send('mouse_button 1')
 time.sleep(0.15)
 send('mouse_button 0')
-wait_for('SCALE')
+wait_for('\nSCALE\n')
 time.sleep(0.4)
+for _ in range(10):
+    send('sendkey down 35')
+    time.sleep(.16)
+time.sleep(.4)
 send('screendump out/scale-200.ppm')
 time.sleep(0.3)
+# Verify the 100% control is still reachable at the new scale.
+for _ in range(6):
+    send('mouse_move -123 20')
+    time.sleep(.1)
+send('mouse_button 1')
+time.sleep(.15)
+send('mouse_button 0')
+deadline = time.perf_counter() + 4
+while log.read_text().splitlines().count('SCALE') < 2:
+    if time.perf_counter() > deadline:
+        raise RuntimeError('failed to switch back from 200%')
+    time.sleep(.05)
 send('quit')
 p.wait(5)
 
-Image.open('out/scale-100.ppm').save('reports/scale-100.png')
-Image.open('out/scale-200.ppm').save('reports/scale-200.png')
-print('SCALE_TEST_PASS: saved reports/scale-100.png and reports/scale-200.png')
+destination = Path('out' if '--local' in sys.argv else 'reports')
+for scale in [100, 200]:
+    with Image.open(f'out/scale-{scale}.ppm') as image:
+        image.save(destination / f'scale-{scale}.png')
+print('SCALE_TEST_PASS: switched scale in both directions')

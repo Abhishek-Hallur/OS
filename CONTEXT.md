@@ -10,7 +10,15 @@ Completed the handoff policy update in the user-level Codex instructions and thi
 
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
-## Low-credit handoff (1% remaining)
+## Storage review on branch review
+
+Review completed for integration into main. Local main (1149304) and origin/main (4612651) were both ancestors of review. Keep branch history intact. Python syntax and diff checks passed. No build or VM was restarted after the heat warning. Keep heavy tests paused pending cooling. No Colab job was launched. The Windows build and QEMU TCG tests use CPU resources.
+
+The revised recovery test passed five cases, storage persistence and rollback passed, and 1366 fallback passed. The final display matrix tested 13 supported combinations with actual persisted scale and Reduce motion clicks. Three 200% combinations were skipped as unsupported. See out/review-final-matrix.txt. The scale round-trip was interrupted. Click suite changes, small/SMP regressions, isolation and full validation remain unverified on the final tree. Resume with git status and diff review. Use short individual tests with breaks only after cooling.
+
+Base `d09e820`. The original build wrote four commits after mounting a disposable LUMA-FS1 image with version byte 2. Added a write guard and `python -B recovery_test.py` for unknown formats, interrupted writes and legacy reads. Run after a normal build. Verify all cases before claiming recovery support. Earlier main-branch handoffs below are historical.
+
+## Historical low-credit handoff
 
 Local main matched origin/main at `00ef55d` (per-CPU trap frames and interruptible IPC waits), following `766a43a` (task contexts, handles and IPC). Six files had local changes at the warning: src/hal.rs, src/ipc.rs, src/segments.rs, src/services.rs, src/smp.rs and vm.py. Preserve these edits. They are outside this documentation checkpoint and were not verified by this handoff.
 

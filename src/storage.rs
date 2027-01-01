@@ -7,6 +7,7 @@ use crate::{
 };
 const SIZE: usize = 23040;
 const MAGIC: &[u8; 8] = b"LUMA-FS1";
+const FORMAT: u8 = 1;
 const STRIDE: usize = 2080;
 fn crc(data: &[u8]) -> u32 {
     let mut c = !0u32;
@@ -142,6 +143,11 @@ impl Storage {
         }
     }
     pub fn save_display(&mut self, w: u16, h: u16) -> bool {
+        // The display sector shares the volume's write protection.
+        if self.failed {
+            log("DISK_PREF_FAIL\n");
+            return false;
+        }
         let Some(disk) = self.disk.as_mut() else {
             return false;
         };
@@ -172,6 +178,14 @@ impl Storage {
                 break;
             }
             if h.iter().all(|b| *b == 0) {
+                continue;
+            }
+            // Byte 24 is outside the original header CRC. Never treat a
+            // newer format as a damaged slot that the next save can reuse.
+            // Continue scanning for a known snapshot to expose in memory.
+            if &h[..8] == MAGIC && h[24] > FORMAT {
+                self.failed = true;
+                log("UNSUPPORTED_VOLUME\n");
                 continue;
             }
             let seq = u64::from_le_bytes(h[8..16].try_into().unwrap());
@@ -235,7 +249,7 @@ impl Storage {
         };
         let lba = 8 + (seq % 2) * 48;
         let mut h = [0u8; 512];
-        h[24] = 1;
+        h[24] = FORMAT;
         h[..8].copy_from_slice(MAGIC);
         h[8..16].copy_from_slice(&seq.to_le_bytes());
         h[16..20].copy_from_slice(&crc(&scratch).to_le_bytes());

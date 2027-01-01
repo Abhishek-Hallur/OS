@@ -16,7 +16,7 @@ pub fn log(s: &str) {
         unsafe { out(0xe9, b) }
     }
 }
-fn log_usize(mut n: usize) {
+pub(crate) fn log_usize(mut n: usize) {
     let mut buf = [0u8; 20];
     let mut i = 0;
     if n == 0 {

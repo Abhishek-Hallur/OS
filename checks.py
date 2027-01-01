@@ -1,5 +1,17 @@
 from pathlib import Path
 import time
+def win_pos(W, H, i):
+    bar_h, dock_h, dock_margin = 38, 72, 14
+    default_w = max(624, min(920, W * 60 // 100))
+    win_h = max(456, min(560, H - 178))
+    area_h = max(24, H - bar_h - dock_h - dock_margin - win_h)
+    spread_x = max(1, W - default_w - 40)
+    base_x = max(16, (W - default_w) // 2 - 90)
+    x = max(12, min(spread_x + 28, base_x + (i * 43) % 181))
+    spread_y = max(1, area_h - 12)
+    y = max(bar_h + 10, min(bar_h + area_h, bar_h + 14 + (i * 23) % spread_y))
+    return x, y, default_w, win_h
+
 def regression(send,wait):
     def keys(seq):
         for c in seq.split():
@@ -42,17 +54,6 @@ def regression(send,wait):
     from PIL import Image,ImageChops
     # Compare the rendered Writer and shell glyphs using the actual font masks.
     atlas=Path('out/font').read_bytes()
-    def win_pos(W, H, i):
-        bar_h, dock_h, dock_margin = 38, 72, 14
-        default_w = max(624, min(920, W * 60 // 100))
-        win_h = max(456, min(560, H - 178))
-        area_h = max(24, H - bar_h - dock_h - dock_margin - win_h)
-        spread_x = max(1, W - default_w - 40)
-        base_x = max(16, (W - default_w) // 2 - 90)
-        x = max(12, min(spread_x + 28, base_x + (i * 43) % 181))
-        spread_y = max(1, area_h - 12)
-        y = max(bar_h + 10, min(bar_h + area_h, bar_h + 14 + (i * 23) % spread_y))
-        return x, y, default_w, win_h
     def ink(name, app_idx, expected="hi"):
         img = Image.open('out/'+name+'.ppm').convert('L')
         W, H = img.size

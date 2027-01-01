@@ -9,6 +9,19 @@ const DOCK_STEP: i32 = 56;
 const DOCK_PAD: i32 = 14;
 const DOCK_H: i32 = 72;
 const DOCK_MARGIN: i32 = 14;
+// Window-local Settings geometry shared by painting, scrolling and hit testing.
+struct SettingsRows {
+    appearance: i32,
+    access: i32,
+    toggles: [i32; 2],
+    services: i32,
+    display: i32,
+    scale: i32,
+    resolution: i32,
+    note: i32,
+    height: i32,
+    end: i32,
+}
 const APPS: [&str; 11] = [
     "Files", "Writer", "Terminal", "Settings", "Tasks", "Software", "Monitor", "Alerts", "Player",
     "Network", "Search",
@@ -156,6 +169,24 @@ impl Desk {
     }
     pub(super) fn sc(&self, v: i32) -> i32 {
         (v * self.effective_scale() as i32 + 50) / 100
+    }
+    fn settings_rows(&self) -> SettingsRows {
+        let s = |v| self.sc(v);
+        let appearance = (TITLE_H + 14 + s(30)).max(96);
+        let access = appearance + s(106);
+        let first = access + s(32) - 4;
+        let services = access + s(116);
+        let display = services + s(134);
+        let scale = display + s(42);
+        let resolution = scale + s(32) + s(12);
+        let note = resolution + s(32) + s(12);
+        SettingsRows {
+            appearance, access, toggles: [first, first + s(38)], services, display,
+            scale, resolution, note, height: s(32), end: note + s(30),
+        }
+    }
+    fn settings_scroll_max(&self) -> i32 {
+        (self.settings_rows().end + 12 - self.win_height(3)).max(0)
     }
     pub(super) fn dock_metrics(&self) -> (i32, i32, i32, i32) {
         let sc = self.effective_scale() as i32;
@@ -674,7 +705,7 @@ impl Desk {
                     } else if c == 142 {
                         self.set_scroll = (self.set_scroll - 36).max(0);
                     } else if c == 143 {
-                        self.set_scroll = (self.set_scroll + 36).min(180);
+                        self.set_scroll = (self.set_scroll + 36).min(self.settings_scroll_max());
                     }
                 }
                 5 => match c {
@@ -742,7 +773,7 @@ impl Desk {
     }
     pub fn click(&mut self, x: i32, y: i32) {
         log("CLICK\n");
-        if y < BAR_H {
+        if y < self.sc(BAR_H).min(76) {
             self.header_click(x);
             return;
         }
@@ -782,21 +813,35 @@ impl Desk {
                 match i {
                     0 => self.file_click(a, b, w.w, wh),
                     3 => {
-                        let sb = b + self.set_scroll;
-                        if (92..196).contains(&sb) && a >= 18 && a < w.w - 18 {
-                            let col = ((a - 18) * 3 / (w.w - 36).max(1)).clamp(0, 2) as u8;
-                            self.key(49 + col);
-                        } else if (230..308).contains(&sb) {
-                            self.key(if sb < 269 { 52 } else { 53 });
-                        } else if (468..504).contains(&sb) && a >= 20 && a < w.w - 20 {
-                            let col = ((a - 20) * 5 / (w.w - 40).max(1)).clamp(0, 4) as u8;
-                            self.vol.ui_scale = col;
+                        let rows = self.settings_rows();
+                        let scroll = self.set_scroll.min(self.settings_scroll_max());
+                        let hit = |start: i32, height: i32| {
+                            let top = start - scroll;
+                            top >= TITLE_H && top + height <= wh - 12
+                                && (top..top + height).contains(&b)
+                        };
+                        let column = |step: i32, gap: i32, count: usize| {
+                            let offset = a - 20;
+                            (offset >= 0 && offset < step * count as i32 && offset % step < step - gap)
+                                .then(|| (offset / step) as usize)
+                        };
+                        if hit(rows.appearance, self.sc(92)) {
+                            if let Some(col) = column((w.w - 64) / 3 + 12, 12, 3) {
+                                self.key(49 + col as u8);
+                            }
+                        } else if let Some(j) = rows.toggles.iter().position(|&v| hit(v, rows.height)) {
+                            if (20..w.w - 20).contains(&a) {
+                                self.key(52 + j as u8);
+                            }
+                        } else if hit(rows.scale, rows.height) {
+                            let Some(col) = column((w.w - 40) / 5, 6, 5) else { return };
+                            self.vol.ui_scale = col as u8;
                             self.apply_scale();
+                            self.set_scroll = scroll.min(self.settings_scroll_max());
                             log("SCALE\n");
-                        } else if (518..556).contains(&sb) && a >= 20 && a < w.w - 20 {
+                        } else if hit(rows.resolution, rows.height) {
                             let n = self.mode_count.min(4) + 1;
-                            let col = ((a - 20) * n as i32 / (w.w - 40).max(1))
-                                .clamp(0, (n - 1) as i32) as usize;
+                            let Some(col) = column((w.w - 40) / n as i32, 6, n) else { return };
                             if col == 0 {
                                 self.vol.pref_w = 0;
                                 self.vol.pref_h = 0;

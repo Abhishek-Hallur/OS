@@ -42,6 +42,18 @@ def wait(mark):
         if 'PANIC' in log.read_text() or '!' in log.read_text() or p.poll()!=None or time.perf_counter()-start>20: raise RuntimeError(log.read_text())
         time.sleep(.004)
     return round((time.perf_counter()-start)*1000)
+
+def volume_key(key):
+    # A burst of queued keys can share one guest redraw and disk commit.
+    # Wait for the guest to finish this key before queuing the next one.
+    presented = log.read_text().count('PRESENT\n')
+    send('sendkey '+key+' 35')
+    deadline = time.perf_counter() + 4
+    time.sleep(.06)
+    while log.read_text().count('PRESENT\n') <= presented:
+        if p.poll() is not None or time.perf_counter() > deadline:
+            raise RuntimeError('missing presentation for '+key+'\n'+log.read_text())
+        time.sleep(.01)
 try:
     if 'fault' in sys.argv:
         wait('IST1\nPAGE_FAULT address=0 error=0 rip=')
@@ -88,8 +100,7 @@ try:
         if phase in sys.argv and 'volume' in sys.argv:
             seq='n t e s t ret ret h i ' if phase=='record' else ''
             for c in (seq+'f3 c a t spc t e s t ret').split():
-                send('sendkey '+c+' 35')
-                time.sleep(.15)
+                volume_key(c)
             wait('SHELL')
             time.sleep(.4)
             send('screendump out/'+phase+'.ppm')
@@ -103,8 +114,7 @@ try:
         for phase,seq in sequences.items():
             if phase in sys.argv:
                 for key in seq.split():
-                    send('sendkey '+key+' 35')
-                    time.sleep(.2)
+                    volume_key(key)
                 time.sleep(.35)
     if 'panels' in sys.argv:
         import panel_test

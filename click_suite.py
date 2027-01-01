@@ -32,7 +32,8 @@ def dump(p, name):
     p.stdin.flush()
     time.sleep(0.35)
     im = Image.open(ppm).convert('RGB')
-    im.save(f'reports/{name}.png')
+    directory = Path('out' if '--local' in sys.argv else 'reports')
+    im.save(directory / f'{name}.png')
     return im
 
 def diff_pct(a, b):
@@ -170,7 +171,8 @@ for _ in range(5):
     p.stdin.write(b'sendkey down 35\n'); p.stdin.flush(); time.sleep(0.12)
 time.sleep(0.25)
 n0 = len(log.read_text(errors='ignore'))
-cur = move_to(p, cur, (sx + 800, sy + 306))
+# At the lower scroll limit the scale row is 114px above the window bottom.
+cur = move_to(p, cur, (sx + 800, sy + 560 - 114))
 click(p)
 ok_scale = wait_for(log, 'SCALE', n0, 4)
 results.append(('app_btn_settings_200pct', ok_scale))

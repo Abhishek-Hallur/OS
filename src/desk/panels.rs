@@ -439,7 +439,9 @@ impl Desk {
         let card = if dark { 0x1f2842 } else { 0xedf1fa };
         let top = y + TITLE_H;
         let bot = y + h - 12;
-        let oy = y - self.set_scroll;
+        let rows = self.settings_rows();
+        let scroll = self.set_scroll.min(self.settings_scroll_max());
+        let oy = y - scroll;
         let s = |v: i32| self.sc(v);
         let visible = |vy: i32, vh: i32| vy >= top && vy + vh <= bot;
 
@@ -447,10 +449,10 @@ impl Desk {
             g.text(x + 24, oy + TITLE_H + 14, "Appearance", 2, c);
         }
         let card_w = (w - 64) / 3;
-        if visible(oy + 96, s(92)) {
+        if visible(oy + rows.appearance, s(92)) {
             for (i, label) in MODES.iter().enumerate() {
                 let a = x + 20 + (card_w + 12) * i as i32;
-                let v = oy + 96;
+                let v = oy + rows.appearance;
                 let active = self.vol.theme == i;
                 g.border_rect(
                     a,
@@ -484,7 +486,7 @@ impl Desk {
                 }
             }
         }
-        let ay = oy + 96 + s(106);
+        let ay = oy + rows.access;
         if visible(ay, s(22)) {
             g.text(x + 24, ay, "Accessibility", 1, c);
         }
@@ -495,7 +497,7 @@ impl Desk {
         .iter()
         .enumerate()
         {
-            let v = ay + s(32) + s(38) * j as i32;
+            let v = oy + rows.toggles[j] + 4;
             if visible(v - 4, s(32)) {
                 ui::card(g, x + 20, v - 4, w - 40, s(32), 9, card, 200, sub, 24);
                 g.text(x + 32, v + s(2), label, 0, c);
@@ -503,7 +505,7 @@ impl Desk {
                 ui::toggle(g, tx, v, s(44), s(22), *on, BLUE);
             }
         }
-        let sy = ay + s(116);
+        let sy = oy + rows.services;
         if visible(sy, 2) {
             ui::divider(g, x + 24, sy, w - 48, sub, 48);
         }
@@ -532,7 +534,7 @@ impl Desk {
                 g.text(val_x, v, value, 0, c);
             }
         }
-        let dy = sy + s(134);
+        let dy = oy + rows.display;
         if visible(dy, 2) {
             ui::divider(g, x + 24, dy, w - 48, sub, 48);
         }
@@ -551,8 +553,8 @@ impl Desk {
                 c,
             );
         }
-        let bh = s(32);
-        let r1 = dy + s(42);
+        let bh = rows.height;
+        let r1 = oy + rows.scale;
         if visible(r1, bh) {
             let labels = ["Auto", "100%", "125%", "150%", "200%"];
             let step = (w - 40) / 5;
@@ -575,7 +577,7 @@ impl Desk {
                 );
             }
         }
-        let r2 = r1 + bh + s(12);
+        let r2 = oy + rows.resolution;
         if visible(r2, bh) {
             let count = self.mode_count.min(4) + 1;
             let step = (w - 40) / count as i32;
@@ -604,7 +606,7 @@ impl Desk {
                 );
             }
         }
-        let note_y = r2 + bh + s(12);
+        let note_y = oy + rows.note;
         if visible(note_y, s(22)) {
             g.text(
                 x + 24,
@@ -615,13 +617,13 @@ impl Desk {
             );
         }
         // Subtle scrollbar indicator when Settings content exceeds window body height.
-        let content_h = 590;
+        let content_h = rows.end - TITLE_H;
         let view_h = (bot - top).max(1);
         if content_h > view_h {
             let track_h = view_h - 16;
             let thumb_h = (track_h * view_h / content_h).max(28);
             let max_s = (content_h - view_h).max(1);
-            let thumb_y = top + 8 + ((track_h - thumb_h) * self.set_scroll / max_s).clamp(0, track_h - thumb_h);
+            let thumb_y = top + 8 + (track_h - thumb_h) * scroll / max_s;
             g.rect(x + w - 10, top + 8, 4, track_h, 2, sub, 30);
             g.rect(x + w - 10, thumb_y, 4, thumb_h, 2, accent, 165);
         }

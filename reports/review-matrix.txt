@@ -1,0 +1,20 @@
+Resolution   Scale  Layout                     QEMU Click   Result
+------------------------------------------------------------------------
+1024x768     100%   fits                       ok           PASS
+1024x768     125%   fits                       ok           PASS
+1024x768     150%   fits                       ok           PASS
+1024x768     200%   header_overlap(513>=417)   skipped      UNSUPPORTED
+1280x720     100%   fits                       ok           PASS
+1280x720     125%   fits                       ok           PASS
+1280x720     150%   fits                       ok           PASS
+1280x720     200%   dock_overflow(1280>1280)   skipped      UNSUPPORTED
+1280x800     100%   fits                       ok           PASS
+1280x800     125%   fits                       ok           PASS
+1280x800     150%   fits                       ok           PASS
+1280x800     200%   dock_overflow(1280>1280)   skipped      UNSUPPORTED
+1920x1080    100%   fits                       ok           PASS
+1920x1080    125%   fits                       ok           PASS
+1920x1080    150%   fits                       ok           PASS
+1920x1080    200%   fits                       ok           PASS
+------------------------------------------------------------------------
+SUMMARY: 13 PASS, 3 UNSUPPORTED, 0 FAIL

@@ -32,8 +32,11 @@ with disk.open('r+b') as f:
     f.write(bytes([data[57*512]^1]))
 boot('recover','RECOVERED')
 from PIL import Image,ImageChops
+from checks import win_pos
 def crop(phase):
-    return Image.open('out/'+phase+'.ppm').crop((239,260,265,280))
+    with Image.open('out/'+phase+'.ppm') as image:
+        x, y, _, _ = win_pos(*image.size, 2)
+        return image.crop((x+24, y+100, x+50, y+120))
 assert ImageChops.difference(crop('record'),crop('remount')).getbbox() is None
 assert ImageChops.difference(crop('record'),crop('recover')).getbbox()
 print('PASS: disk CRC, persisted readback and rollback')

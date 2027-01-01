@@ -4,14 +4,15 @@ import os
 import sys
 import struct
 import zlib
+import uuid
 from pathlib import Path
 
 q = Path(os.getenv('LUMA_QEMU', 'C:/Program Files/qemu'))
-disk = Path('out/test-1366.lfs')
+disk = Path('out') / f'test-{uuid.uuid4().hex}.lfs'
 marker = b'LUMA-VM-VOLUME-01\0'
 hdr = b'LUMA-DSP' + struct.pack('<HH', 1366, 768)
 sec = (hdr + struct.pack('<I', zlib.crc32(hdr) & 0xffffffff)).ljust(512, b'\0')
-with disk.open('wb') as f:
+with disk.open('xb') as f:
     f.write(marker)
     f.truncate(1048576)
     f.seek(104 * 512)
@@ -48,7 +49,10 @@ def run_boot(use_disk=False, env_mode=None):
             break
         time.sleep(0.05)
     p.stdin.write(b'quit\n'); p.stdin.flush(); p.wait(5)
-    return log.read_text(errors='ignore')
+    trace = log.read_text(errors='ignore')
+    if 'FRAME' not in trace or 'MODES:' not in trace or 'GOP ' not in trace:
+        raise RuntimeError(trace)
+    return trace
 
 fails = []
 
@@ -56,7 +60,7 @@ fails = []
 txt_a = run_boot(use_disk=True)
 gop_a = next((l for l in txt_a.splitlines() if l.startswith('GOP ')), '?')
 modes_a = next((l for l in txt_a.splitlines() if l.startswith('MODES:')), '')
-if 'GOP 1366x768' in gop_a or 'GOP_FALLBACK' not in txt_a:
+if 'DISK_PREF 1366x768' not in txt_a or 'GOP 1366x768' in gop_a or 'GOP_FALLBACK' not in txt_a:
     fails.append(f'SAVED_PREF_NOT_BLOCKED ({gop_a})')
 if '1366x768' in modes_a:
     fails.append(f'SETTINGS_LIST_CONTAINS_1366 ({modes_a})')
