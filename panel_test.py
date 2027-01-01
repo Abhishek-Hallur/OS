@@ -31,9 +31,9 @@ def test(send):
     settings=capture('settings')
     keys('ctrl-o')
     overview=capture('overview')
-    keys('2 ctrl-k 1 esc')
+    keys('2 ctrl-k 1 esc ctrl-k 8 ctrl-k 9')
     trace=Path('out/check-03.log').read_text()
-    for marker in ('MENU','QUICK','MOTION','POINTER','PALETTE','OVERVIEW','Settings','Files'):
+    for marker in ('MENU','QUICK','MOTION','POINTER','PALETTE','OVERVIEW','Settings','Files','Monitor','Network'):
         assert marker in trace,marker
     assert not any(b in trace for b in ['PANIC','PAGE_FAULT','!'])
     assert ImageChops.difference(menu,overview).getbbox() and ImageChops.difference(settings,overview).getbbox()

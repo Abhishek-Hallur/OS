@@ -12,6 +12,18 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Team integration after 2cc4069
 
+### Latest verified local checkpoint (unpushed, on `main` over `34cd1e0`)
+- Preserved and verified the 8 pending local edits (`panel_test.py`, `src/desk.rs`, `src/desk/panels.rs`, `src/fs.rs`, `src/hal.rs`, `src/main.rs`, `src/sched.rs`, `vm.py`):
+  - `src/fs.rs` & `src/desk.rs`: Terminal file commands (`cp`, `mv`, `trash`, `restore`, `stat`, `find`), wider 64-byte command buffer, and `command_tests()` (`FILE_COMMANDS_OK`).
+  - `src/sched.rs`: thread reuse & pool checks (`THREAD_REUSE_OK`, `POOL_OK`, `POOL_REGIONS 9`).
+  - `src/desk/panels.rs` & `panel_test.py`: quick-control panel actions verified for `Monitor` and `Network`.
+- Routine sequential checks (exit `0`, bounded QEMU, no heavy workloads):
+  - `python -B build.py`: `EFI 5071872 ISO 8437760`.
+  - `python -B verify.py`: `00f3f29275ddeab3f843209299eac3dc068b0a08bbe95ef0bb59b56afa5c5083`.
+  - `python -B build.py isolation` + `python -B vm.py isolation`: `POOL_OK`, `SCHED_OK`, `ROUNDTRIPS_512`, `CODEC_OK`, `VOLUME_UNIT_OK`, `FILE_COMMANDS_OK`, `IPC_OK`, `THREAD_REUSE_OK`, `THREAD_OK`, 32× `PROBE_EXIT`, `SYSCALL_OK`, `FAULTS_CONTAINED`, `WRITER_STOP`, `WRITER_CRASH_SAFE`, `CALC_EXIT`, `WORDS_EXIT`, `USER_OK`.
+  - `python -B vm.py panels`: `MENU`, `QUICK`, `MOTION`, `POINTER`, `PALETTE`, `Settings`, `OVERVIEW`, `Files`, `Monitor`, `Network`.
+- Not run in this short routine pass: `small test`, `smp test`, `q35`, `storage_test.py`, `lifecycle_test.py`, `bench.py`, and full `validate.py`. Two dead-code warnings remain in `src/gfx.rs` (`mask`/`icon`/`text_width` and `advance`).
+
 Latest user constraint: routine checks only. No extreme workloads, thermal tests or endurance runs. Keep heavy jobs off the laptop. Both hosted runs completed successfully. The latest tested code is 94c8dd8. Documentation-only commits do not rebuild the ISO.
 
 [Verified ISO and reports for 94c8dd8](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388/artifacts/18383815877) · [Successful remote run](https://github.com/Abhishek-Hallur/OS/actions/runs/53093250388). GitHub sign-in required. Retention is 14 days. ISO SHA-256 `400b2b71a84e386a30a35dcd8eea48f7297033df844543794d7b56aecacff8d7`. See [results](reports/RESULTS.md). Original releases ZIP and local benchmark files predate this build. No release signing or physical validation. GitHub warned about Node 20 action metadata and ran the pinned actions on Node 24. Review action upgrades before the next workflow revision.

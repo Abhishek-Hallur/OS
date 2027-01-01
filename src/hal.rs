@@ -1,7 +1,7 @@
 use core::{
     arch::{asm, global_asm},
     mem::transmute,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU8, AtomicU64, Ordering},
 };
 pub unsafe fn out(p: u16, v: u8) {
     asm!("out dx,al",in("dx")p,in("al")v)
@@ -11,16 +11,64 @@ pub unsafe fn read(p: u16) -> u8 {
     asm!("in al,dx",in("dx")p,out("al")v);
     v
 }
+const COM1: u16 = 0x3f8;
+const UART_NEW: u8 = 0;
+const UART_DISABLED: u8 = 1;
+const UART_READY: u8 = 2;
+static UART: AtomicU8 = AtomicU8::new(UART_NEW);
+
+// Probe once on the first trace byte, before AP startup. Keep E9 usable even
+// when a VM omits its UART or its file-backed serial port stops responding.
+fn trace_byte(b: u8) {
+    unsafe {
+        out(0xe9, b);
+        let mut state = UART.load(Ordering::Acquire);
+        if state == UART_NEW {
+            if UART.compare_exchange(UART_NEW, UART_DISABLED, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                return;
+            }
+            if read(COM1 + 5) == 0xff {
+                return;
+            }
+            out(COM1 + 3, 0x03); // DLAB clear before disabling interrupts
+            out(COM1 + 1, 0x00);
+            out(COM1 + 3, 0x80);
+            out(COM1, 1); // divisor 1, 115200 baud
+            out(COM1 + 1, 0);
+            out(COM1 + 3, 0x03); // 8 data bits, no parity, one stop bit
+            out(COM1 + 2, 0x07); // enable and clear FIFOs
+            out(COM1 + 4, 0x03); // DTR and RTS
+            state = UART_READY;
+            UART.store(state, Ordering::Release);
+        }
+        if state == UART_READY {
+            for _ in 0..512 {
+                let status = read(COM1 + 5);
+                if status == 0xff {
+                    break;
+                }
+                if status & 0x20 != 0 {
+                    out(COM1, b);
+                    return;
+                }
+                core::hint::spin_loop();
+            }
+            // A stalled diagnostic port must never block the desktop.
+            UART.store(UART_DISABLED, Ordering::Release);
+        }
+    }
+}
+
 pub fn log(s: &str) {
     for b in s.bytes() {
-        unsafe { out(0xe9, b) }
+        trace_byte(b)
     }
 }
 pub(crate) fn log_usize(mut n: usize) {
     let mut buf = [0u8; 20];
     let mut i = 0;
     if n == 0 {
-        unsafe { out(0xe9, b'0') };
+        trace_byte(b'0');
         return;
     }
     while n > 0 {
@@ -30,7 +78,7 @@ pub(crate) fn log_usize(mut n: usize) {
     }
     while i > 0 {
         i -= 1;
-        unsafe { out(0xe9, buf[i]) };
+        trace_byte(buf[i]);
     }
 }
 #[repr(C)]
@@ -304,7 +352,7 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
         rgb: info(3) == 0,
         ram: 0,
         trampoline: 0,
-        pool: Pool { base: 0, pages: 0 },
+        pool: Pool::empty(),
         modes,
         mode_count,
     };
@@ -313,22 +361,29 @@ pub unsafe fn boot(handle: usize, system: *const usize) -> Screen {
     for _ in 0..3 {
         let mut size = 131072;
         assert_eq!(get(&mut size, map, &mut key, &mut step, &mut ver), 0);
+        // Descriptor offsets below are in 64-bit words. UEFI permits extra
+        // trailing fields, but a truncated or misaligned record is unsafe.
+        assert!(size <= 131072 && step >= 40 && step % 8 == 0 && size % step == 0);
         if exit(handle, key) == 0 {
             asm!("cli");
             for i in (0..size / 8).step_by(step / 8) {
                 if *map.add(i) as u32 == 7 {
                     let pages = *map.add(i + 3) as usize;
                     let base = *map.add(i + 1) as usize;
-                    s.ram += pages;
-                    let end = (base + pages * 4096).min(0xa0000);
+                    let Some(limit) = region_end(base, pages) else { continue };
+                    s.ram = s.ram.checked_add(pages).unwrap();
+                    let end = limit.min(0xa0000);
                     if base < end && end >= 0x9000 && crate::smp::supported() {
                         s.trampoline = end - 4096
                     }
-                    if base >= 0x100000 && base + pages * 4096 <= 1 << 32 && pages > s.pool.pages {
-                        s.pool = Pool { base, pages }
-                    }
+                    s.pool.include(base, limit);
                 }
             }
+            #[cfg(user_probe)]
+            pool_checks();
+            log("POOL_REGIONS ");
+            log_usize(s.pool.len);
+            log("\n");
             return s;
         }
     }
@@ -426,24 +481,127 @@ pub fn idle() {
     unsafe { asm!("sti; hlt") }
 }
 
-// Monotonic allocator over the largest suitable EFI conventional region.
-pub struct Pool {
-    base: usize,
-    pages: usize,
+const PAGE: usize = 4096;
+const LOW_LIMIT: usize = 0x10_0000;
+const MAP_LIMIT: usize = 1 << 32;
+const MAX_REGIONS: usize = 32;
+
+fn region_end(base: usize, pages: usize) -> Option<usize> {
+    if pages == 0 || base % PAGE != 0 {
+        return None;
+    }
+    base.checked_add(pages.checked_mul(PAGE)?)
 }
+
+// Boot-only page allocator. Regions are disjoint, half-open and page aligned.
+// Prefer small runs for page tables so the canvas can still be contiguous.
+#[derive(Clone, Copy)]
+struct Region {
+    start: usize,
+    end: usize,
+}
+impl Region {
+    fn bytes(self) -> usize {
+        self.end - self.start
+    }
+}
+pub struct Pool {
+    regions: [Region; MAX_REGIONS],
+    len: usize,
+}
+// efi_main transfers the complete Screen, including its pool, in one page.
+const _: () = assert!(core::mem::size_of::<Screen>() <= PAGE);
+
 impl Pool {
+    fn empty() -> Self {
+        Self {
+            regions: [Region { start: 0, end: 0 }; MAX_REGIONS],
+            len: 0,
+        }
+    }
+
+    // Only called while importing the firmware map, before any allocations.
+    fn include(&mut self, base: usize, limit: usize) {
+        let mut start = base.max(LOW_LIMIT);
+        let mut end = limit.min(MAP_LIMIT);
+        if start >= end {
+            return;
+        }
+        let mut i = 0;
+        while i < self.len {
+            let r = self.regions[i];
+            if end < r.start || start > r.end {
+                i += 1;
+                continue;
+            }
+            // Coalesce adjacent descriptors, including out-of-order bridges.
+            start = start.min(r.start);
+            end = end.max(r.end);
+            self.len -= 1;
+            self.regions[i] = self.regions[self.len];
+        }
+        let region = Region { start, end };
+        if self.len < MAX_REGIONS {
+            self.regions[self.len] = region;
+            self.len += 1;
+        } else {
+            // Keep the largest runs if the map is unusually fragmented.
+            let least = self.regions.iter_mut().min_by_key(|r| r.bytes()).unwrap();
+            if region.bytes() > least.bytes() {
+                *least = region;
+            }
+            log("POOL_TRUNCATED\n");
+        }
+    }
+
+    /// The caller owns these already reserved pages for the pool's lifetime.
     pub unsafe fn reserved(base: usize, pages: usize) -> Self {
-        Self { base, pages }
+        let end = region_end(base, pages).unwrap();
+        assert!(base >= LOW_LIMIT && end <= MAP_LIMIT);
+        let mut pool = Self::empty();
+        pool.include(base, end);
+        pool
+    }
+
+    fn take(&mut self, n: usize) -> Option<usize> {
+        if n == 0 {
+            return None;
+        }
+        let bytes = n.checked_mul(PAGE)?;
+        let r = self.regions[..self.len]
+            .iter_mut()
+            .filter(|r| r.bytes() >= bytes)
+            .min_by_key(|r| r.bytes())?;
+        let p = r.start;
+        r.start += bytes;
+        Some(p)
     }
 
     pub fn alloc(&mut self, n: usize) -> Option<usize> {
-        if n == 0 || n > self.pages {
-            return None;
-        }
-        let p = self.base;
-        self.base += 4096 * n;
-        self.pages -= n;
-        unsafe { core::ptr::write_bytes(p as *mut u8, 0, 4096 * n) }
+        let p = self.take(n)?;
+        unsafe { core::ptr::write_bytes(p as *mut u8, 0, PAGE * n) }
         Some(p)
     }
+}
+
+#[cfg(user_probe)]
+fn pool_checks() {
+    // Exercise bookkeeping only. Never dereference synthetic page addresses.
+    let mut pool = Pool::empty();
+    let a = LOW_LIMIT;
+    pool.include(a - PAGE, a + PAGE);
+    pool.include(a + 3 * PAGE, a + 8 * PAGE);
+    pool.include(a + PAGE, a + 3 * PAGE);
+    pool.include(a + PAGE, a + 2 * PAGE);
+    pool.include(MAP_LIMIT - PAGE, MAP_LIMIT + PAGE);
+    assert_eq!(pool.len, 2);
+    assert_eq!(pool.take(0), None);
+    assert_eq!(pool.take(usize::MAX), None);
+    assert_eq!(pool.take(9), None);
+    assert_eq!(pool.take(1), Some(MAP_LIMIT - PAGE));
+    assert_eq!(pool.take(8), Some(a));
+    assert_eq!(pool.take(1), None);
+    assert!(region_end(a + 1, 1).is_none());
+    assert!(region_end(usize::MAX - PAGE + 1, 1).is_none());
+    log("POOL_OK\n");
 }

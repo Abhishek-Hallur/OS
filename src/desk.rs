@@ -59,7 +59,7 @@ pub struct Desk {
     mode: u8,
     name: Text<24>,
     query: Text<24>,
-    cmd: Text<48>,
+    cmd: Text<64>,
     output: Text<512>,
     panel: u8,
     choice: usize,
@@ -595,7 +595,30 @@ impl Desk {
             if r.str().starts_with("Stopped:") { self.notice.set(r.str()); }
             o.set(r.str());
         }else{o.set("File unavailable")},
-        "help"=>o.set("calc EXPR    wc NAME\nls    cat NAME    touch NAME    edit NAME\necho TEXT    uptime    mem    ps    clear"),
+        "help"=>o.set("calc EXPR    wc NAME\nls    cat NAME    touch NAME    edit NAME\ncp SRC DST    mv SRC DST    trash NAME    restore NAME\nfind TEXT    stat NAME    echo TEXT    uptime    mem    ps    clear"),
+        "cp"|"mv"|"trash"|"restore"=>{
+            let result=self.vol.file_command(op,arg);
+            o.set(result);
+            if op=="trash" && result=="Moved to Trash" && self.vol.files[self.doc].trash {
+                self.close(1);
+                self.playing=false;
+            }
+        },
+        "stat"=>if let Some(i)=self.vol.find(arg){
+            let f=&self.vol.files[i];
+            let _=write!(o,"{} bytes   {}   {}   {}", f.data.len,
+                if f.locked {"read only"} else {"writable"},
+                if f.compressed {"packed"} else {"plain"},
+                if f.trash {"Trash"} else {"Files"});
+        }else{o.set("File unavailable")},
+        "find"=> {
+            for f in &self.vol.files {
+                if f.name.len>0 && !f.trash && (f.name.str().contains(arg) || f.data.str().contains(arg)) {
+                    let _=writeln!(o,"{}",f.name.str());
+                }
+            }
+            if o.len==0 {o.set("No matches")}
+        },
         "ls"=>for f in &self.vol.files{if !f.trash && f.name.len>0{let _=writeln!(o,"{}",f.name.str());}},
         "echo"=>o.set(arg),
         "mem"=>{let _=write!(o,"{} KiB conventional at handoff",self.ram*4);},

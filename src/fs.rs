@@ -104,6 +104,40 @@ impl Volume {
             .iter()
             .position(|f| f.name.len > 0 && f.name.str() == s)
     }
+    pub fn file_command(&mut self, op: &str, args: &str) -> &'static str {
+        // One whitespace-free source followed by the full destination path.
+        let (src, dst) = if matches!(op, "cp" | "mv") {
+            let Some((src, dst)) = args.split_once(' ') else {
+                return "Expected source and destination";
+            };
+            (src, dst.trim())
+        } else {
+            (args, "")
+        };
+        let Some(i) = self.find(src) else { return "File unavailable" };
+        if self.files[i].trash != (op == "restore") {
+            return "File unavailable";
+        }
+        if self.files[i].locked && op != "cp" {
+            return "Read only";
+        }
+        if matches!(op, "cp" | "mv") && !self.valid(dst) {
+            return "Invalid or existing destination";
+        }
+        match op {
+            "cp" => {
+                let data = self.files[i].data;
+                if self.add(dst, data.str()).is_none() {
+                    return "Volume full";
+                }
+                "Copied"
+            }
+            "mv" => { self.files[i].name.set(dst); "Moved" }
+            "trash" => { self.files[i].trash = true; "Moved to Trash" }
+            "restore" => { self.files[i].trash = false; "Restored" }
+            _ => "Invalid command",
+        }
+    }
     pub fn valid(&self, s: &str) -> bool {
         !s.is_empty()
             && s.len() <= 24
@@ -122,4 +156,21 @@ impl Volume {
         self.files[i].data.set(s);
         Some(i)
     }
+}
+
+#[cfg(user_probe)]
+pub fn command_tests() {
+    let mut v = Volume::empty();
+    let i = v.add("a", "one two").unwrap();
+    v.files[i].locked = true;
+    assert_eq!(v.file_command("mv", "a b"), "Read only");
+    assert_eq!(v.file_command("cp", "a b"), "Copied");
+    assert_eq!(v.file_command("mv", "b a"), "Invalid or existing destination");
+    assert_eq!(v.file_command("mv", "b ../a"), "Invalid or existing destination");
+    assert_eq!(v.file_command("mv", "b notes/c"), "Moved");
+    assert_eq!(v.file_command("trash", "notes/c"), "Moved to Trash");
+    assert_eq!(v.file_command("cp", "notes/c d"), "File unavailable");
+    assert_eq!(v.file_command("restore", "notes/c"), "Restored");
+    assert_eq!(v.files[v.find("notes/c").unwrap()].data.str(), "one two");
+    crate::hal::log("FILE_COMMANDS_OK\n");
 }

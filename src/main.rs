@@ -59,6 +59,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     {
         codec::tests();
         storage::tests();
+        fs::command_tests();
         ipc::tests();
         sched::tests();
         process::probe();

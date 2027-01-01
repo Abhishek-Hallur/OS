@@ -6,7 +6,7 @@
 use crate::hal::{idle, log, ticks, Pool};
 use core::{
     arch::asm,
-    sync::atomic::{AtomicBool, AtomicU8, Ordering::*},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::*},
 };
 
 pub const MAX_THREADS: usize = 8;
@@ -27,8 +27,14 @@ pub const ERR_TIMEOUT: i32 = -110;
 
 pub type ThreadFn = extern "C" fn(usize) -> i32;
 
+// Slot numbers alone are unsafe join handles: an old waiter could otherwise
+// reap a replacement after another caller joined the original thread.
+const ID_STEP: usize = 256;
+const SLOT_MASK: usize = ID_STEP - 1;
+
 struct Thread {
     state: AtomicU8,
+    generation: usize,
     sp: usize,
     cpu_affinity: i8, // -1 = any online CPU, 0 = BSP, 1 = AP1
     quantum: u32,
@@ -44,6 +50,7 @@ impl Thread {
     const fn empty() -> Self {
         Self {
             state: AtomicU8::new(STATE_FREE),
+            generation: 0,
             sp: 0,
             cpu_affinity: -1,
             quantum: QUANTUM_TICKS,
@@ -59,9 +66,32 @@ impl Thread {
 
 static mut THREADS: [Thread; MAX_THREADS] = [const { Thread::empty() }; MAX_THREADS];
 static LOCK: AtomicBool = AtomicBool::new(false);
-static mut CURRENT: [usize; 2] = [0, 1];
+static CURRENT: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(1)];
 static mut LAST_PICK: usize = 1;
+static mut AP_LAST_PICK: usize = 1;
 static mut INITIALIZED: bool = false;
+
+// A timer interrupt on the same CPU also takes LOCK. Mask it before acquiring
+// the lock in thread context, and restore IF only after releasing the lock.
+struct ThreadGuard(usize);
+
+impl ThreadGuard {
+    fn acquire() -> Self {
+        let flags: usize;
+        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+        lock();
+        Self(flags)
+    }
+}
+
+impl Drop for ThreadGuard {
+    fn drop(&mut self) {
+        unlock();
+        if self.0 & 0x200 != 0 {
+            unsafe { asm!("sti") };
+        }
+    }
+}
 
 #[inline]
 fn lock() {
@@ -84,8 +114,7 @@ pub fn current_cpu() -> usize {
 }
 
 pub fn current_id() -> usize {
-    let cpu = current_cpu();
-    unsafe { CURRENT[cpu] }
+    CURRENT[current_cpu()].load(Acquire)
 }
 
 pub unsafe fn init(pool: &mut Pool) {
@@ -128,6 +157,7 @@ unsafe fn build_frame(stack_base: usize, entry: usize, arg: usize) -> usize {
 
 extern "C" fn thread_trampoline(tid: usize) {
     let (entry, arg) = unsafe {
+        let _guard = ThreadGuard::acquire();
         let t = &(&*(&raw const THREADS))[tid];
         (t.entry, t.arg)
     };
@@ -148,10 +178,15 @@ pub fn spawn(entry: ThreadFn, arg: usize, affinity: i8) -> Result<usize, i32> {
         if !INITIALIZED {
             return Err(ERR_NO_MEM);
         }
-        lock();
+        let _guard = ThreadGuard::acquire();
         let ts = &mut *(&raw mut THREADS);
         for slot in 2..MAX_THREADS {
             if ts[slot].state.load(Acquire) == STATE_FREE {
+                // Retire exhausted slots instead of recycling a live identifier.
+                let Some(generation) = ts[slot].generation.checked_add(ID_STEP) else {
+                    continue;
+                };
+                ts[slot].generation = generation;
                 ts[slot].entry = addr;
                 ts[slot].arg = arg;
                 ts[slot].exit_code = 0;
@@ -165,17 +200,18 @@ pub fn spawn(entry: ThreadFn, arg: usize, affinity: i8) -> Result<usize, i32> {
                     slot,
                 );
                 ts[slot].state.store(STATE_READY, Release);
-                unlock();
-                return Ok(slot);
+                return Ok(generation | slot);
             }
         }
-        unlock();
         Err(ERR_NO_MEM)
     }
 }
 
 pub fn yield_now() {
-    unsafe { asm!("int 129") }
+    // AP1 runs callbacks inline and its IDT has no yield gate.
+    if current_cpu() == 0 {
+        unsafe { asm!("int 129") }
+    }
 }
 
 pub fn exit_current(code: i32) -> ! {
@@ -183,7 +219,7 @@ pub fn exit_current(code: i32) -> ! {
     unsafe {
         asm!("cli");
         lock();
-        let tid = CURRENT[cpu];
+        let tid = CURRENT[cpu].load(Acquire) & SLOT_MASK;
         let t = &mut (&mut *(&raw mut THREADS))[tid];
         t.exit_code = code;
         t.state.store(STATE_EXITED, Release);
@@ -196,7 +232,8 @@ pub fn exit_current(code: i32) -> ! {
 }
 
 pub fn join(tid: usize, timeout_ticks: u64) -> Result<i32, i32> {
-    if tid < 2 || tid >= MAX_THREADS {
+    let slot = tid & SLOT_MASK;
+    if slot < 2 || slot >= MAX_THREADS {
         return Err(ERR_INVALID);
     }
     if tid == current_id() {
@@ -216,14 +253,14 @@ pub fn join(tid: usize, timeout_ticks: u64) -> Result<i32, i32> {
     loop {
         unsafe { asm!("cli") };
         lock();
-        let t = unsafe { &mut (&mut *(&raw mut THREADS))[tid] };
+        let t = unsafe { &mut (&mut *(&raw mut THREADS))[slot] };
         let st = t.state.load(Acquire);
-        if st == STATE_FREE {
+        if st == STATE_FREE || (t.generation | slot) != tid {
             unlock();
             restore(saved_flags);
             return Err(ERR_NO_THREAD);
         }
-        if st == STATE_EXITED {
+        if st == STATE_EXITED && CURRENT[0].load(Acquire) != tid {
             let code = t.exit_code;
             t.state.store(STATE_FREE, Release);
             t.entry = 0;
@@ -234,6 +271,12 @@ pub fn join(tid: usize, timeout_ticks: u64) -> Result<i32, i32> {
             return Ok(code);
         }
         unlock();
+        // AP1 has neither timer preemption nor a wakeup on BSP exit. A
+        // blocking join there would strand all queued AP work indefinitely.
+        if current_cpu() != 0 {
+            restore(saved_flags);
+            return Err(if timeout_ticks == 0 { ERR_TIMEOUT } else { ERR_DEADLOCK });
+        }
         if timeout_ticks == 0 || ticks() >= deadline {
             restore(saved_flags);
             return Err(ERR_TIMEOUT);
@@ -250,9 +293,15 @@ pub unsafe fn run_one_ap() -> bool {
     }
     lock();
     let ts = &mut *(&raw mut THREADS);
-    for slot in 2..MAX_THREADS {
+    for offset in 1..=MAX_THREADS {
+        let slot = (AP_LAST_PICK + offset) % MAX_THREADS;
+        if slot < 2 {
+            continue;
+        }
         let t = &mut ts[slot];
         if t.state.load(Acquire) == STATE_READY && (t.cpu_affinity == -1 || t.cpu_affinity == 1) {
+            AP_LAST_PICK = slot;
+            CURRENT[1].store(t.generation | slot, Release);
             t.state.store(STATE_RUNNING, Release);
             t.switches += 1;
             let entry = t.entry;
@@ -263,6 +312,7 @@ pub unsafe fn run_one_ap() -> bool {
             lock();
             let t = &mut (&mut *(&raw mut THREADS))[slot];
             t.exit_code = code;
+            CURRENT[1].store(1, Release);
             t.state.store(STATE_EXITED, Release);
             unlock();
             return true;
@@ -279,7 +329,7 @@ pub unsafe fn preempt(cpu: usize, sp: usize, is_tick: bool) -> Option<usize> {
     }
     lock();
     let ts = &mut *(&raw mut THREADS);
-    let cur = CURRENT[cpu];
+    let cur = CURRENT[cpu].load(Acquire) & SLOT_MASK;
     ts[cur].sp = sp;
     if is_tick {
         ts[cur].ticks_run += 1;
@@ -321,10 +371,15 @@ pub unsafe fn preempt(cpu: usize, sp: usize, is_tick: bool) -> Option<usize> {
             }
         }
     };
+    // AP1 can start a fresh callback, but cannot resume a BSP stack. Pin
+    // unbound work on first dispatch so a later yield cannot restart it.
+    if ts[pick].cpu_affinity == -1 {
+        ts[pick].cpu_affinity = cpu as i8;
+    }
     ts[pick].state.store(STATE_RUNNING, Release);
     ts[pick].quantum = QUANTUM_TICKS;
     ts[pick].switches += 1;
-    CURRENT[cpu] = pick;
+    CURRENT[cpu].store(ts[pick].generation | pick, Release);
     let next_sp = ts[pick].sp;
     unlock();
     Some(next_sp)
@@ -367,6 +422,25 @@ pub unsafe fn tests() {
     assert!(join(t0, 60) == Ok(42));
     assert!(join(t1, 60) == Ok(77));
     assert!(COUNTS[0].load(Relaxed) == 4 && COUNTS[1].load(Relaxed) == 4);
+
+    // Slot 2 is reused immediately. The expired handle cannot join, inspect
+    // or consume the new worker, even after it has finished.
+    extern "C" fn unbound(_: usize) -> i32 {
+        let id = current_id();
+        yield_now();
+        assert!(current_id() == id);
+        let _guard = ThreadGuard::acquire();
+        let slot = id & SLOT_MASK;
+        let pinned = unsafe { (&*(&raw const THREADS))[slot].cpu_affinity };
+        assert!(pinned == 0);
+        33
+    }
+    let replacement = spawn(unbound, 0, -1).unwrap();
+    assert!((t0 & SLOT_MASK) == (replacement & SLOT_MASK) && t0 != replacement);
+    assert!(join(t0, 0) == Err(ERR_NO_THREAD));
+    assert!(join(replacement, 60) == Ok(33));
+    assert!(join(replacement, 0) == Err(ERR_NO_THREAD));
+    log("THREAD_REUSE_OK\n");
 
     // Failure: self-join on a real worker thread returns ERR_DEADLOCK.
     extern "C" fn self_joiner(_: usize) -> i32 {

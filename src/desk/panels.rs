@@ -52,16 +52,34 @@ impl Inbox {
 }
 impl Desk {
     fn overview_rect(&self) -> (i32, i32, i32, i32) {
-        let pw = (self.w * 78 / 100).clamp(720, 960);
-        let ph = (self.h - BAR_H - 96).clamp(460, 620);
+        let bar = self.sc(BAR_H).min(76);
+        let pw = (self.w * 78 / 100).clamp(720, self.sc(960)).min(self.w - 24);
+        let ph = (self.h - bar - 24).min(620);
         let px = (self.w - pw) / 2;
-        let py = BAR_H + ((self.h - BAR_H - ph) / 2).max(16);
+        let py = bar + (self.h - bar - ph) / 2;
         (px, py, pw, ph)
     }
     fn quick_rect(&self) -> (i32, i32, i32, i32) {
-        let pw = 380;
-        let px = (self.w - pw - 12).max(12);
-        (px, self.sc(BAR_H).min(76) + 8, pw, 364)
+        let pw = self.sc(396).min(self.w - 24);
+        let top = self.sc(BAR_H).min(76) + 8;
+        (self.w - pw - 12, top, pw, self.sc(344).min(self.h - top - 12))
+    }
+    // One source of geometry for all nine keyboard and pointer targets.
+    fn quick_target(&self, index: usize) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = self.quick_rect();
+        let margin = self.sc(16);
+        let gap = self.sc(8);
+        let inner = w - 2 * margin;
+        let column = (inner - 2 * gap) / 3;
+        let left = x + margin + (index % 3) as i32 * (column + gap);
+        match index {
+            0..=2 => (left, y + h * 16 / 100, column, h * 20 / 100),
+            3..=5 => {
+                let top = y + h * (39 + (index - 3) as i32 * 14) / 100;
+                (x + margin, top, inner, h * 14 / 100)
+            }
+            _ => (left, y + h * 83 / 100, column, h * 13 / 100),
+        }
     }
     fn menu_rect(&self) -> (i32, i32, i32, i32) {
         let bar_h = self.sc(BAR_H).min(76);
@@ -209,9 +227,9 @@ impl Desk {
                     self.vol.online = !self.vol.online;
                     log("LOOPBACK\n")
                 }
-                6 => {
+                6..=8 => {
                     self.panel = 0;
-                    self.raise(3)
+                    self.raise([3, 6, 9][j - 6])
                 }
                 _ => self.panel = 0,
             },
@@ -239,16 +257,15 @@ impl Desk {
                 }
             }
             2 => {
-                let (px, py, pw, _) = self.quick_rect();
-                let card_w = (pw - 56) / 3;
-                if y >= py + 60 && y < py + 122 && x >= px + 18 && x < px + pw - 18 {
-                    let col = ((x - (px + 18)) / (card_w + 10)).clamp(0, 2) as usize;
-                    self.action(col)
-                } else if y >= py + 136 && y < py + 292 && x >= px + 18 && x < px + pw - 18 {
-                    self.action(3 + ((y - (py + 136)) / 52) as usize)
-                } else if y >= py + 302 && y < py + 350 && x >= px + 18 && x < px + pw - 18 {
-                    self.action(6)
-                } else {
+                for i in 0..9 {
+                    let (a, b, w, h) = self.quick_target(i);
+                    if (a..a + w).contains(&x) && (b..b + h).contains(&y) {
+                        self.action(i);
+                        return;
+                    }
+                }
+                let (px, py, pw, ph) = self.quick_rect();
+                if !(px..px + pw).contains(&x) || !(py..py + ph).contains(&y) {
                     self.panel = 0
                 }
             }
@@ -285,7 +302,8 @@ impl Desk {
             _ => self.overview_rect(),
         };
         if self.panel == 3 {
-            g.rect(0, BAR_H, self.w, self.h - BAR_H, 0, 0x070c1e, 145)
+            let bar = self.sc(BAR_H).min(76);
+            g.rect(0, bar, self.w, self.h - bar, 0, 0x070c1e, 145)
         }
         g.shadow(x, y, w, h, 20);
         let dark = self.vol.theme == 1;
@@ -331,57 +349,70 @@ impl Desk {
                 g.text(x + w - hw - s(11), v + (row_h - s(6) - s(18)) / 2, hint, 0, sub);
             }
         } else if self.panel == 2 {
-            // COSMIC-inspired quick controls with pill toggles
-            g.text(x + 22, y + 17, "Quick controls", 2, c);
-            let card_w = (w - 56) / 3;
-            for i in 0..3 {
-                let a = x + 18 + (card_w + 10) * i as i32;
+            let sc = self.effective_scale();
+            let accent = self.theme_accent(dark);
+            let header = h * 16 / 100;
+            let margin = self.sc(16);
+            g.text(x + margin, y + (header - self.sc(22)) / 2, "Quick controls", 1, c);
+            let status = self.store.status();
+            let badge = Canvas::text_width_scaled(status, 0, sc) + 16;
+            let badge_h = self.sc(24).min(header - 6);
+            ui::badge(g, x + w - margin - badge, y + (header - badge_h) / 2,
+                badge_h, status, card, 256, sub, sub, 48);
+
+            // Each swatch previews the theme's surface and highlight colors.
+            let swatches = [(0xf6f8fe, 0x3458c9), (0x161f36, 0x8bb4ff), (0xe2f6f4, 0x1c7c85)];
+            for (i, label) in ["1  Daylight", "2  Night", "3  Lagoon"].iter().enumerate() {
+                let (a, b, width, height) = self.quick_target(i);
                 let picked = self.vol.theme == i;
-                g.border_rect(
-                    a,
-                    y + 60,
-                    card_w,
-                    60,
-                    14,
-                    if picked { BLUE } else { card },
-                    256,
-                    if picked { 0x8fb4ff } else { sub },
-                    if picked { 120 } else { 32 },
-                );
-                g.rect(
-                    a + 12,
-                    y + 73,
-                    15,
-                    15,
-                    7,
-                    [0x6b9aff, 0x7664cc, 0x2ec49e][i],
-                    256,
-                );
-                g.text(a + 12, y + 92, MODES[i], 0, if picked { WHITE } else { c });
+                let (surface, ink) = swatches[i];
+                let r = self.sc(10);
+                g.border_rect(a, b, width, height, r, if picked { accent } else { card },
+                    if picked { 42 } else { 230 }, if picked { accent } else { sub },
+                    if picked { 240 } else { 42 });
+                let line = self.sc(18);
+                let swatch_h = (height - line - self.sc(12)).max(8);
+                let pad = self.sc(7);
+                g.border_rect(a + pad, b + pad, width - 2 * pad, swatch_h,
+                    r / 2, surface, 256, ink, 72);
+                let stripe = (swatch_h / 4).max(3);
+                g.rect(a + 2 * pad, b + pad + (swatch_h - stripe) / 2,
+                    width / 3, stripe, stripe / 2, ink, 256);
+                if picked {
+                    let dot = (swatch_h / 2).min(self.sc(10));
+                    g.rect(a + width - 2 * pad - dot, b + pad + (swatch_h - dot) / 2,
+                        dot, dot, dot / 2, ink, 256);
+                }
+                let tw = Canvas::text_width_scaled(label, 0, sc);
+                g.text(a + (width - tw) / 2, b + height - line - self.sc(3), label, 0, c);
             }
             for (i, (label, on)) in [
-                ("4   Reduce motion", self.vol.reduced),
-                ("5   Large pointer", self.vol.large),
-                ("6   Local loopback", self.vol.online),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let v = y + 140 + i as i32 * 52;
-                g.text(x + 22, v + 9, label, 1, c);
-                let tx = x + w - 72;
-                ui::toggle(g, tx, v + 7, 52, 28, *on, BLUE);
+                ("4    Reduce motion", self.vol.reduced),
+                ("5    Large pointer", self.vol.large),
+                ("6    Local loopback", self.vol.online),
+            ].iter().enumerate() {
+                let (a, b, width, height) = self.quick_target(i + 3);
+                if i > 0 {
+                    ui::divider(g, a, b, width, sub, 40);
+                }
+                g.text(a + self.sc(6), b + (height - self.sc(22)) / 2, label, 1, c);
+                let th = self.sc(24).min(height - 6);
+                ui::toggle(g, a + width - 2 * th - self.sc(6), b + (height - th) / 2,
+                    2 * th, th, *on, accent);
             }
-            ui::card(g, x + 18, y + 304, w - 36, 44, 12, card, 256, sub, 30);
-            g.text(x + 36, y + 315, "All settings", 1, c);
-            let fw = Canvas::text_width("F4", 0) + 16;
-            ui::badge(g, x + w - fw - 32, y + 314, 24, "F4", paper, 210, sub, sub, 30);
+            for (i, label) in ["7  Settings", "8  Monitor", "9  Network"].iter().enumerate() {
+                let (a, b, width, height) = self.quick_target(i + 6);
+                ui::button(g, a, b, width, height, self.sc(10), label, card, 256, c, sub, 48);
+            }
         } else {
             // Responsive 2-column Window Overview
-            g.text(x + 28, y + 24, "Window overview", 2, c);
+            let sc = self.effective_scale();
+            let title_end = g.text(x + 28, y + (76 - self.sc(29)) / 2, "Window overview", 2, c);
             let hint = "Select a window or switch desk";
-            let hw = Canvas::text_width(hint, 0);
-            g.text(x + w - hw - 28, y + 32, hint, 0, sub);
+            let hw = Canvas::text_width_scaled(hint, 0, sc);
+            if title_end + 24 <= x + w - hw - 28 {
+                g.text(x + w - hw - 28, y + (76 - self.sc(18)) / 2, hint, 0, sub);
+            }
             let col_w = (w - 76) / 2;
             for i in 0..2 {
                 let a = x + 28 + i as i32 * (col_w + 20);
@@ -398,13 +429,12 @@ impl Desk {
                     if selected { 130 } else { 32 },
                 );
                 let n = self.windows.iter().filter(|w| w.desk == i).count();
-                g.text(
-                    a + 22,
-                    y + 93,
-                    fmt(format_args!("Desk 0{}     /     {} open", i + 1, n)).str(),
-                    1,
-                    if selected { WHITE } else { c },
-                );
+                let label = fmt(format_args!("Desk 0{}   /   {} open", i + 1, n));
+                let font = usize::from(Canvas::text_width_scaled(label.str(), 1, sc) <= col_w - 24);
+                let tw = Canvas::text_width_scaled(label.str(), font, sc);
+                let th = self.sc(if font == 1 { 22 } else { 18 });
+                g.text(a + (col_w - tw) / 2, y + 76 + (58 - th) / 2, label.str(), font,
+                    if selected { WHITE } else { c });
             }
             for (j, i) in self.ordered().enumerate() {
                 let a = x + 28 + (j as i32 % 2) * (col_w + 20);
@@ -413,15 +443,23 @@ impl Desk {
                     break;
                 }
                 g.border_rect(a, b, col_w, 58, 14, card, 256, sub, 34);
-                g.icon(a + 10, b + 6, i);
-                g.text(a + 68, b + 16, APPS[i], 1, c);
+                let mut left = a + 14;
+                // Never draw a native-size icon past the bottom of its card.
+                if sc <= 150 {
+                    let size = self.sc(46).min(50);
+                    g.icon_scaled(a + 10, b + (58 - size) / 2, i, size);
+                    left = a + size + 22;
+                }
+                let end = g.text(left, b + (58 - self.sc(22)) / 2, APPS[i], 1, c);
                 let dtag = if self.windows[i].desk == 0 {
                     "Desk 01"
                 } else {
                     "Desk 02"
                 };
-                let dtw = Canvas::text_width(dtag, 0);
-                g.text(a + col_w - dtw - 20, b + 19, dtag, 0, sub);
+                let dtw = Canvas::text_width_scaled(dtag, 0, sc);
+                let tag = if end + 24 + dtw > a + col_w { &dtag[5..] } else { dtag };
+                let tx = a + col_w - Canvas::text_width_scaled(tag, 0, sc) - 14;
+                g.text(tx, b + (58 - self.sc(18)) / 2, tag, 0, sub);
             }
         }
     }
