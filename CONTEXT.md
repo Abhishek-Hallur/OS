@@ -10,7 +10,15 @@ Completed the handoff policy update in the user-level Codex instructions and thi
 
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
-## Integration review after 5288f24
+## Integration completed on main
+
+GitHub main advanced from 34cd1e0 to 13e05ea by fast-forward. Verified both remote heads at that revision before this documentation update. All eight incoming commits through 5288f24 and 28 archived reports in 97f71fa are preserved. The review fixes cover GUI permissions, Writer history, Cargo setup and partial Linux ABI behavior.
+
+[Hosted VM checks](https://github.com/Abhishek-Hallur/OS/actions/runs/53140239459) passed on 13e05ea including boot media, isolation, storage, desktop, SMP, networking, Writer, benchmarks, display and pointer input. [Build archive](https://github.com/Abhishek-Hallur/OS/actions/runs/53140239459/artifacts/18401439429) contains the ISO with SHA256 `6be45e59e4e7f98d40a8545aba7572f4e5f9399d7918f1ddbea178dd268ddc9d`. Older checked-in reports describe earlier runs.
+
+Review and merge are complete. The OS remains VM-only. No local stress tests, physical hardware or VirtualBox validation in this review. Next check the main workflow for the same source revision before relying on its separate package. See AUDIT.md for remaining production gaps.
+
+## Earlier integration review after 5288f24
 
 The first candidate failed vm.py isolation. Its new intent mapping assumed adjacent app IDs, overlooking the read-only Monitor slot. Explicit per-view entries now cover Alerts, Player, Network and Search. Additional assertions cover this boundary. Desktop test input waits for presentation before issuing another key. Failed acceptance blocks packaging.
 
