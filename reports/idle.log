@@ -1,16 +1,22 @@
-entry 4710 frame 4911 timer 5097
-{'metric': 'QEMU process time as percent of one logical host CPU', 'slices': [{'elapsed_s': 5.0006, 'cpu_s': 0.20312}, {'elapsed_s': 5.0009, 'cpu_s': 0.21875}, {'elapsed_s': 5.0007, 'cpu_s': 0.23438}], 'mean_pct': 4.374}
+entry 3001 frame 3198 timer 3383
+{'metric': 'QEMU process time as percent of one logical host CPU', 'slices': [{'elapsed_s': 5.0018, 'cpu_s': 0.17188}, {'elapsed_s': 5.0004, 'cpu_s': 0.10938}, {'elapsed_s': 5.0004, 'cpu_s': 0.17188}], 'mean_pct': 3.02}
 ENTRY
+GOP 1920x1080 stride=1920 fmt=1 modes=16
+MODES: 1280x800 640x480 800x480 800x600 832x624 960x640 1024x600 1024x768 1152x864 1152x870 1280x720 1280x760 1280x768 1280x960 1280x1024 1360x768
+POOL_REGIONS 9
 EXIT
 WX
 GDT
 PAGING
 KSTACK
+SCHED_OK
+VMM_INIT
 INSTALLED
 INSTALLED
 PE_LOADED
 CHECKSUM
 FAT12
+UI_SCALE 100
 FRAME
 ECHO
 TIMER

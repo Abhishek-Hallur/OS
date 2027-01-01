@@ -2,17 +2,17 @@
   "metric": "QEMU process time as percent of one logical host CPU",
   "slices": [
     {
-      "elapsed_s": 5.0006,
-      "cpu_s": 0.20312
+      "elapsed_s": 5.0018,
+      "cpu_s": 0.17188
     },
     {
-      "elapsed_s": 5.0009,
-      "cpu_s": 0.21875
+      "elapsed_s": 5.0004,
+      "cpu_s": 0.10938
     },
     {
-      "elapsed_s": 5.0007,
-      "cpu_s": 0.23438
+      "elapsed_s": 5.0004,
+      "cpu_s": 0.17188
     }
   ],
-  "mean_pct": 4.374
+  "mean_pct": 3.02
 }
