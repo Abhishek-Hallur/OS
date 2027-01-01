@@ -57,6 +57,8 @@ jobs:
       - name: Build and verify boot media
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          & "$env:LUMA_RUST/bin/rustc.exe" --edition 2021 --test apps/gui_apps/preview.rs -C codegen-units=1 -o out/preview-test.exe
+          ./out/preview-test.exe --test-threads=1
           python -B build.py
           python -B verify.py
       - name: Test kernel, isolation, storage, desktop, SMP, network, writer E2E and benchmarks

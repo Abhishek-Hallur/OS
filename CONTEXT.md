@@ -12,6 +12,8 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Resumed after Antigravity
 
+Candidate 4cb678a pushed to review. Hosted run 53180342169 built the media and started acceptance. Local follow-up adds CSV and pipe-delimited table previews, Markdown headings (tabs unsupported by current text storage), GUI allocation rollback and clipboard checks. All three preview unit tests passed and app_files compiled. The follow-up kernel needs a new build. Keep the saved VirtualBox session untouched.
+
 First checkpoint after repairs. Earlier out/check-03.log ended at child wait assertion 77. Fixed premature reaping, separated PID and status checks, forced a real child fault load. Single-job isolation build succeeded. elf_posix_test.py --smp 1 and --smp 2 passed on that intermediate binary (out/resume-elf.log, out/resume-smp.log). This is a freestanding Rust ELF probe, not a linked musl program. Remaining edits to SMP, FsV2, GUI and probes require a clean CI build and VM acceptance.
 
 Uncommitted work over e535859 includes new GUI SDK and 11 app files replacing shared GUI sources, compositor, process/SMP, ELF/Linux ABI, storage and four Python tests. Preserve all changes. Build, VM boot and new tests unverified. Audit build wiring first, use hosted VM checks, no stress testing or disturbance of saved VirtualBox VM.

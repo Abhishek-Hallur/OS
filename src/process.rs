@@ -241,6 +241,14 @@ impl VmmGuiProc {
     }
 }
 
+// Own every allocation until the synchronous invocation returns. This also
+// covers truncated section headers and partial allocation failures via ?.
+impl Drop for VmmGuiProc {
+    fn drop(&mut self) {
+        unsafe { self.free_all() }
+    }
+}
+
 unsafe fn load_gui_vmm(image: &[u8]) -> Option<VmmGuiProc> {
     let u16at = |i: usize| Some(u16::from_le_bytes(image.get(i..i + 2)?.try_into().ok()?) as usize);
     let u32at = |i: usize| Some(u32::from_le_bytes(image.get(i..i + 4)?.try_into().ok()?) as usize);
@@ -273,22 +281,10 @@ unsafe fn load_gui_vmm(image: &[u8]) -> Option<VmmGuiProc> {
         n_frames: 0,
     };
 
-    let Some(root) = proc.alloc_one() else {
-        proc.free_all();
-        return None;
-    };
-    let Some(pdpt) = proc.alloc_one() else {
-        proc.free_all();
-        return None;
-    };
-    let Some(pd) = proc.alloc_one() else {
-        proc.free_all();
-        return None;
-    };
-    let Some(pt) = proc.alloc_one() else {
-        proc.free_all();
-        return None;
-    };
+    let root = proc.alloc_one()?;
+    let pdpt = proc.alloc_one()?;
+    let pd = proc.alloc_one()?;
+    let pt = proc.alloc_one()?;
     proc.root = root;
     proc.pt = pt;
 
@@ -316,26 +312,16 @@ unsafe fn load_gui_vmm(image: &[u8]) -> Option<VmmGuiProc> {
             || addr + size > 0x100000
             || flags & 0x80000000 != 0
         {
-            proc.free_all();
             return None;
         }
-        let bytes = match image.get(at..at + raw.min(size)) {
-            Some(b) => b,
-            None => {
-                proc.free_all();
-                return None;
-            }
-        };
+        let bytes = image.get(at..at + raw.min(size))?;
         let code = flags & 0x20000000 != 0;
         if code && (addr..addr + size).contains(&entry) {
             executable = true;
         }
         let pages = size.div_ceil(4096);
         for i in 0..pages {
-            let Some(phys) = proc.alloc_one() else {
-                proc.free_all();
-                return None;
-            };
+            let phys = proc.alloc_one()?;
             let start = i * 4096;
             if start < bytes.len() {
                 let ncopy = (bytes.len() - start).min(4096);
@@ -343,7 +329,6 @@ unsafe fn load_gui_vmm(image: &[u8]) -> Option<VmmGuiProc> {
             }
             let index = addr / 4096 + i;
             if (pt as *const u64).add(index).read() != 0 {
-                proc.free_all();
                 return None;
             }
             map(
@@ -354,51 +339,32 @@ unsafe fn load_gui_vmm(image: &[u8]) -> Option<VmmGuiProc> {
         }
     }
     if !executable {
-        proc.free_all();
         return None;
     }
 
-    let Some(io) = crate::vmm::alloc_contiguous(2) else {
-        proc.free_all();
-        return None;
-    };
+    let io = crate::vmm::alloc_contiguous(2)?;
     proc.io = io;
     map(pt, 256, io as u64 | 5 | NX);
     map(pt, 257, (io + 4096) as u64 | 7 | NX);
     for i in 0..8 {
-        let Some(sp_frame) = proc.alloc_one() else {
-            proc.free_all();
-            return None;
-        };
+        let sp_frame = proc.alloc_one()?;
         map(pt, 504 + i, sp_frame as u64 | 7 | NX);
     }
 
     for k in 0..4 {
-        let Some(p) = proc.alloc_one() else {
-            proc.free_all();
-            return None;
-        };
+        let p = proc.alloc_one()?;
         map(pd, 1 + k, p as u64 | 7);
         proc.surf_pts[k] = p;
     }
-    let Some(apt) = proc.alloc_one() else {
-        proc.free_all();
-        return None;
-    };
+    let apt = proc.alloc_one()?;
     map(pd, 5, apt as u64 | 7);
     proc.atlas_pt = apt;
 
-    let Some(cpt) = proc.alloc_one() else {
-        proc.free_all();
-        return None;
-    };
+    let cpt = proc.alloc_one()?;
     map(pd, 6, cpt as u64 | 7);
     proc.clip_pt = cpt;
 
-    let Some(heap) = crate::vmm::alloc_contiguous(crate::services::PAGES) else {
-        proc.free_all();
-        return None;
-    };
+    let heap = crate::vmm::alloc_contiguous(crate::services::PAGES)?;
     proc.heap = heap;
     Some(proc)
 }
@@ -807,7 +773,7 @@ pub fn run_gui(
         return Err(1);
     }
     unsafe {
-        let mut p = match load_gui_vmm(GUI_BINARIES[app_id]) {
+        let p = match load_gui_vmm(GUI_BINARIES[app_id]) {
             Some(proc) => proc,
             None => return Err(1),
         };
@@ -817,15 +783,21 @@ pub fn run_gui(
         let (vmm_used, vmm_free) = crate::vmm::stats();
         snap.vmm_used = vmm_used as u32;
         snap.vmm_total = (vmm_used + vmm_free) as u32;
-        snap.clip_seq = CLIP_SEQ;
-        snap.clip_len = CLIP_LEN as u32;
+        use crate::display_proto::{EVENT_CLICK, EVENT_KEY};
+        let clipboard_app = matches!(app_id, 0 | 1 | 2 | 10);
+        let copy = clipboard_app && ((snap.event_kind == EVENT_KEY
+            && matches!(snap.event_a, 3 | 24))
+            || (snap.event_kind == EVENT_CLICK && matches!(app_id, 1 | 2)));
+        let paste = clipboard_app && ((snap.event_kind == EVENT_KEY && snap.event_a == 22)
+            || (snap.event_kind == EVENT_CLICK && app_id == 1));
+        snap.clip_seq = if copy || paste { CLIP_SEQ } else { 0 };
+        snap.clip_len = if paste { CLIP_LEN as u32 } else { 0 };
 
         let wants_paint = snap.event_kind == EVENT_PAINT || snap.event_kind == EVENT_WIN_GEOM;
         if wants_paint {
             snap.surf_w = sw;
             snap.surf_h = sh;
             let Some(idx) = sp.alloc_slot(app_id as u8, sw, sh) else {
-                p.free_all();
                 return Err(1);
             };
             let s = sp.slots[idx];
@@ -852,19 +824,16 @@ pub fn run_gui(
             );
         }
 
-        if CLIP_RO_BASE != 0 && CLIP_RW_BASE != 0 {
-            core::ptr::write_bytes(CLIP_RW_BASE as *mut u8, 0, CLIP_MAX);
+        if (copy || paste) && CLIP_RO_BASE != 0 && CLIP_RW_BASE != 0 {
             for page in 0..CLIP_PAGES {
-                map(
-                    p.clip_pt,
-                    page,
-                    (CLIP_RO_BASE + page * 4096) as u64 | 5 | NX,
-                );
-                map(
-                    p.clip_pt,
-                    CLIP_PAGES + page,
-                    (CLIP_RW_BASE + page * 4096) as u64 | 7 | NX,
-                );
+                // Writer and Files paste through kernel intents. Only the
+                // shell and search field read the clipboard directly.
+                if paste && matches!(app_id, 2 | 10) {
+                    map(p.clip_pt, page, (CLIP_RO_BASE + page * 4096) as u64 | 5 | NX);
+                }
+                if copy {
+                    map(p.clip_pt, CLIP_PAGES + page, (CLIP_RW_BASE + page * 4096) as u64 | 7 | NX);
+                }
             }
         }
 
@@ -881,7 +850,6 @@ pub fn run_gui(
             if let Some(idx) = slot_idx {
                 sp.free_slot(idx);
             }
-            p.free_all();
             return Err(1);
         };
         buf[0..4].copy_from_slice(&8u32.to_le_bytes());
@@ -939,7 +907,6 @@ pub fn run_gui(
             if let Some(idx) = slot_idx {
                 sp.free_slot(idx);
             }
-            p.free_all();
             let fault = match code {
                 -2 => 2,
                 -3 => 3,
@@ -966,6 +933,7 @@ pub fn run_gui(
         let mut saw_commit = false;
         let mut wire = [0u8; crate::ipc::MAX_MSG_BYTES];
         let mut proto_err = false;
+        let mut pending_copy = None;
         while let Ok((len, _)) = crate::ipc::recv(ch, 0, &mut wire, 0) {
             match decode(&wire[..len]) {
                 Ok((_, Msg::CreateSurface { width, height })) => {
@@ -998,30 +966,33 @@ pub fn run_gui(
                         outcome.intent_count += 1;
                     }
                 }
-                Ok((_, Msg::ClipboardSet { kind: 1, len, .. })) => {
-                    let clen = (len as usize).min(CLIP_MAX);
-                    if CLIP_RW_BASE != 0 {
-                        let raw = core::slice::from_raw_parts(CLIP_RW_BASE as *const u8, clen);
-                        if core::str::from_utf8(raw).is_ok() {
-                            clipboard_set(raw);
-                            outcome.clipboard_updated = true;
-                        }
-                    }
+                Ok((_, Msg::ClipboardSet { kind: 1, len, seq }))
+                    if copy && pending_copy.is_none() && CLIP_RW_BASE != 0
+                        && len as usize <= CLIP_MAX && seq == CLIP_SEQ.wrapping_add(1) => {
+                    let raw = core::slice::from_raw_parts(CLIP_RW_BASE as *const u8, len as usize);
+                    proto_err |= core::str::from_utf8(raw).is_err();
+                    pending_copy = Some(raw);
                 }
-                Ok((_, Msg::ClipboardGet { kind: 1, .. })) => {
+                Ok((_, Msg::ClipboardGet { kind: 1, seq })) if paste && seq == CLIP_SEQ => {
                     outcome.clipboard_requested = true;
                 }
+                Ok((_, Msg::ClipboardGet { .. } | Msg::ClipboardSet { .. })) => proto_err = true,
                 Ok(_) => {}
                 Err(_) => {
                     proto_err = true;
                 }
             }
         }
-        if CLIP_RW_BASE != 0 {
+        if !proto_err && !wants_paint {
+            if let Some(raw) = pending_copy {
+                clipboard_set(raw);
+                outcome.clipboard_updated = true;
+            }
+        }
+        if copy && CLIP_RW_BASE != 0 {
             core::ptr::write_bytes(CLIP_RW_BASE as *mut u8, 0, CLIP_MAX);
         }
         crate::ipc::close_endpoint(ch, 0);
-        p.free_all();
 
         if proto_err || (wants_paint && (!saw_create || !saw_commit)) {
             if let Some(idx) = slot_idx {
@@ -1614,6 +1585,13 @@ global_asm!(
 // Exercise fault termination with disposable mappings, with no extra code in release.
 #[cfg(user_probe)]
 pub unsafe fn probe() {
+    let before_gui = crate::vmm::stats();
+    let image = GUI_BINARIES[0];
+    let pe = u32::from_le_bytes(image[60..64].try_into().unwrap()) as usize;
+    let section = pe + 24 + u16::from_le_bytes(image[pe + 20..pe + 22].try_into().unwrap()) as usize;
+    assert!(load_gui_vmm(&image[..section + 8]).is_none());
+    assert_eq!(crate::vmm::stats(), before_gui);
+    log("GUI_LOAD_ROLLBACK_OK\n");
     let p = APPS[0].unwrap();
     let saved = p.entry;
     let mut pages = Pool::reserved(ARENA[0], 36);

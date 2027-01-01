@@ -3,6 +3,7 @@
 
 #[path = "../gui_sdk/mod.rs"]
 mod sdk;
+mod preview;
 
 use sdk::gfx::{atlas_text_width, fmt, theme_accent, Surface, ACC, TITLE_H, WHITE};
 use sdk::proto::*;
@@ -84,10 +85,15 @@ impl GuiApp for FilesApp {
             } else if (k - 1) % 2 == 0 {
                 g.rect(x + 16, v, list_w, row_h, 9, soft, 70);
             }
+            let table_sep = preview::separator(f.name_str());
             let col = if f.locked() {
                 3
             } else if f.compressed() {
                 4
+            } else if table_sep.is_some() {
+                6
+            } else if preview::markdown(f.name_str()) {
+                8
             } else {
                 0
             };
@@ -142,6 +148,10 @@ impl GuiApp for FilesApp {
             let meta_h = s(96).min(ph / 2);
             let preview_h = (ph - meta_h - 14).max(50);
             g.border_rect(px + 12, py + 12, insp_w - 24, preview_h, 10, card, 256, sub, 24);
+            let table = preview::separator(f.name_str()).and_then(|sep| {
+                preview::table(f.data_str(), sep, |_, _, _| {}).map(|size| (sep, size))
+            });
+            let is_md = preview::markdown(f.name_str());
             if let Some(image) = sdk::gfx::Bitmaps::parse(f.data_str()) {
                 image.paint(
                     g,
@@ -151,6 +161,22 @@ impl GuiApp for FilesApp {
                     (insp_w - 44).max(0) as usize,
                     (preview_h - 20).max(0) as usize,
                 );
+            } else if let Some((sep, (_, cols))) = table {
+                let width = insp_w - 40;
+                let visible = (cols as i32).min((width / s(66)).max(1));
+                let cw = width / visible;
+                let rh = s(26);
+                let lines = (preview_h - 12) / rh;
+                let _ = preview::table(f.data_str(), sep, |row, col, value| {
+                    if col as i32 >= visible || row as i32 >= lines {
+                        return;
+                    }
+                    let cx = px + 20 + col as i32 * cw;
+                    let cy = py + 18 + row as i32 * rh;
+                    let bg = if row == 0 { active } else { soft };
+                    g.rect(cx, cy, cw - 2, rh - 2, 4, bg, if row % 2 == 0 { 256 } else { 90 });
+                    g.text(cx + 5, cy + s(3), g.fit(value, cw - 12), 0, c);
+                });
             } else {
                 let mut j = 0;
                 let max_w = (insp_w - 48).max(40);
@@ -160,7 +186,8 @@ impl GuiApp for FilesApp {
                     if j >= max_lines {
                         break;
                     }
-                    let mut rest = line;
+                    let title = if is_md { preview::heading(line) } else { None };
+                    let mut rest = title.unwrap_or(line);
                     loop {
                         if j >= max_lines {
                             break;
@@ -180,7 +207,7 @@ impl GuiApp for FilesApp {
                             py + 20 + j * line_h,
                             part,
                             0,
-                            if j == 0 { accent } else { c },
+                            if title.is_some() || (!is_md && j == 0) { accent } else { c },
                         );
                         j += 1;
                         if next_start >= rest.len() {
@@ -209,6 +236,10 @@ impl GuiApp for FilesApp {
                             "Read only"
                         } else if f.compressed() {
                             "Compressed text"
+                        } else if table.is_some() {
+                            "Table preview"
+                        } else if is_md {
+                            "Markdown source"
                         } else {
                             "Editable document"
                         },
@@ -219,11 +250,15 @@ impl GuiApp for FilesApp {
                 );
             }
             if meta_y + s(68) <= py + ph - 4 {
-                let stats = fmt::<48>(format_args!(
-                    "{} words  /  {} B",
-                    f.data_str().split_ascii_whitespace().count(),
-                    f.data_len
-                ));
+                let stats = if let Some((_, (rows, cols))) = table {
+                    fmt::<48>(format_args!("{} rows  /  {} columns", rows, cols))
+                } else {
+                    fmt::<48>(format_args!(
+                        "{} words  /  {} B",
+                        f.data_str().split_ascii_whitespace().count(),
+                        f.data_len
+                    ))
+                };
                 g.text(px + 14, meta_y + s(48), g.fit(stats.str(), insp_w - 28), 0, sub);
             }
         } else {

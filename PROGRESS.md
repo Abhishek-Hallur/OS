@@ -14,7 +14,7 @@ Read [CONTEXT.md](CONTEXT.md) first. The [current audit](AUDIT.md) supersedes th
 |---|---|---|
 | Independent UEFI boot | Verified in QEMU | ISO reader plus actual EDK II handoff. No Secure Boot signing. |
 | Kernel memory | Partial | NX/WP, guards, private stack and page tables. Missing general reclamation, quotas and exhaustive fault handling. |
-| User processes | Partial | `calc`, `words`, `writer`, `probe`, static ELF64 `elf_probe.elf`, and all 11 built-in GUI apps including **Writer UI** (`out/gui_apps.exe`) run at CPL3 over `src/display_proto.rs` (`WRITER_CRASH_SAFE`, `GUI_CRASH_SAFE`). Remaining: compositor shell/panels stay in ring 0, general multi-CPU ring-3 scheduling (`K02`/`K03`), and arbitrary third-party/dynamic ELF GUI apps. |
+| User processes | Partial | Eleven separate ring-3 GUI images invoked per event, three utilities and scheduled freestanding ELF diagnostics. No general third-party app runtime. |
 | Preemption | Partial | PIT context switch, bounded 8-thread kernel scheduler (`src/sched.rs`), and user budget. No general multi-CPU ring-3 scheduling or contention latency bounds yet. |
 | Multicore | Partial | Dedicated worker + `AP1_TSS` + `CROSS_IPC_OK` + `AP1_THREAD_OK` on APIC ID 1 in the QEMU two-vCPU profile. No general multi-CPU ring-3 user dispatch (`K02`/`K03`). |
 | Drivers | Partial | PS/2, GOP framebuffer, PIT, PIC, xAPIC startup, legacy `virtio-blk`, and legacy `virtio-net`. Missing bus framework, USB, wireless, Bluetooth, sound and accelerated GPU drivers. |

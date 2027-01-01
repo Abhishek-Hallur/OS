@@ -4,7 +4,20 @@
 
 Luma is an original freestanding kernel and native desktop. The release image boots through UEFI, exits boot services and runs without an underlying operating system. Rust and x86 assembly implement the kernel, drivers and applications. Python runs on the build host only.
 
-**VM-only development build.** The 11 built-in client views run through one synchronous ring-3 executable. The kernel owns the compositor, window controls, storage, and desktop state. Only bundled applications are trusted. User authentication, external internet access, and production sandboxing remain open. Keep sensitive data out of the VM.
+**VM-only development build.** The 11 built-in client views compile to separate ring-3 executables and run synchronously per event. The kernel owns the compositor, window controls, storage, and desktop state. Only bundled applications are trusted. User authentication, external internet access, and production sandboxing remain open. Keep sensitive data out of the VM.
+
+### Files and Writer
+
+Create a file with **New file**, enter its name and press Enter. Open it to edit the source, then use F1 to return to Files. The desktop holds eight documents of up to 2,048 bytes each. It accepts printable ASCII and line feeds.
+
+| Name | Behavior |
+|---|---|
+| `*.csv`, `*.psv` | Files shows a cropped table for rectangular comma or pipe separated records, with row and column counts. Double quotes escape separators. Use two quotes inside quoted cells for a literal quote. Malformed rows fall back to text. |
+| `*.md`, `*.markdown` | Preview highlights headings beginning with one to six hashes and a space. Writer preserves the source. |
+| `*.pbm` | Valid P1 bitmaps open in Player when enabled. Use Terminal's `edit NAME` to change the source. |
+| Other names | Plain text. Renaming a file does not convert its contents. |
+
+No binary document import, spreadsheet calculations, rich document layout or external application installation is provided. The earlier ISO below predates the new previews.
 
 ![Unmodified QEMU desktop capture](reports/desktop.png)
 

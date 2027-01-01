@@ -103,7 +103,7 @@ impl Desk {
                 if self.trash {
                     f.trash = false
                 } else {
-                    self.open(self.sel)
+                    self.open_default(self.sel)
                 }
             }
             142 | 143 => {

@@ -2,9 +2,9 @@
 
 | ID | Severity | Reproduction or risk | Acceptance test |
 |---|---|---|---|
-| K01 | High | All 11 client views share one synchronous ring-3 binary. Files and Writer have recovery probes. Files and Search require broad document access. | Extend individual recovery coverage to nine other views and define per-document permissions before enabling third-party clients. |
-| K02 | Medium | Bounded kernel thread scheduler (`src/sched.rs`, 8 slots, round-robin quantum=2 ticks, affinity, deadlock/timeout/OOM tests) and AP1 execution (`AP1_THREAD_OK`) are verified. Remaining: general multi-CPU load balancing, ring-3 user thread preemption on CPU 1, and scheduling latency measurements under contention. | Verify contention fairness, wakeup latency and simultaneous ring-3 scheduling across both CPUs. |
-| K03 | Low | Per-CPU GDT/TSS/IST1/RSP0, per-CPU `CPU_FRAMES`, per-CPU `CPU_TASK` slots, spinlock-protected IPC channels and cross-CPU `PING`/`PONG` (`CROSS_IPC_OK`) are verified. Remaining: concurrent ring-3 user entry scheduled from CPU 1. | Schedule and fault-isolate two independent ring-3 processes running simultaneously on CPU 0 and CPU 1. |
+| K01 | High | The eleven clients run as synchronous invocations. Snapshots and clipboard permissions assume trusted clients. | Require per-document authority and isolated long-lived clients before admitting third-party software. |
+| K02 | Medium | The scheduler has 16 slots and supports two CPUs. Contention fairness remains unmeasured. | Measure wake latency and verify task reclamation across repeated runs. |
+| K03 | High | SMP ELF probes cover a bounded workload. Concurrent VM lock and TLB acknowledgement behavior needs review. | Verify forward progress with simultaneous mapping changes before expanding hardware support. |
 | F01 | Blocker | Fixed snapshots lack authenticated ownership, general directories and a migration protocol. | Validate torn writes and upgrades against a copy of each supported format. |
 | F02 | High | Each durable edit rewrites a 23,040-byte body and 512-byte commit sector. Device completion uses bounded polling. | Introduce event-driven completion and explicit durability boundaries without losing acknowledged edits. |
 | F03 | High | Commands recompiled with different bytes can appear removed on an older mounted volume. | Version the catalog and implement authenticated package migration. |
@@ -17,7 +17,7 @@
 
 ## Resolved or reduced in 0.3
 
-- **All 11 built-in GUI apps migrated to ring 3 (M3b):** `out/gui_apps.exe` executes all 11 built-in desktop views (including **Writer UI**) at CPL 3 over `src/display_proto.rs`, isolated from kernel memory and verified by `WRITER_CRASH_SAFE` and `GUI_CRASH_SAFE` fault-containment probes.
+- **Historical M3b. All 11 built-in GUI apps migrated to ring 3 (M3b):** `out/gui_apps.exe` executes all 11 built-in desktop views (including **Writer UI**) at CPL 3 over `src/display_proto.rs`, isolated from kernel memory and verified by `WRITER_CRASH_SAFE` and `GUI_CRASH_SAFE` fault-containment probes.
 - **Offline `virtio-net` + `smoltcp` networking (M3a):** `src/virtio_net.rs` + `smoltcp 0.12.0` verified DHCPv4, ARP, UDP, and TCP against offline QEMU SLIRP (`net_test.py`) with external internet access disabled.
 - **Static ELF64 & permissive Cargo crates (M1/M2):** Adopted permissive `no_std` crates (`Cargo.lock`, zero custom crypto) and static ELF64 `SYSCALL`/`SYSRET` with `access_ok` and 46 Linux syscalls (`ELF_LOAD_OK`, `ACCESS_OK`, `LINUX_SYSCALLS_OK`).
 - The [first remote run](https://github.com/Abhishek-Hallur/OS/actions/runs/53092955200) passed the scale round-trip, 200% window controls and display save/restart tests. The narrower desktop cases belong to the next revision.

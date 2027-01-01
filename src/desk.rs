@@ -607,6 +607,19 @@ impl Desk {
         self.snap_app(i, n);
     }
     fn open(&mut self, i: usize) {
+        self.open_in(i, 1);
+    }
+    fn open_default(&mut self, i: usize) {
+        // Only associate PBM when both extension and contents match.
+        // Malformed or unfinished images remain editable in Writer.
+        let file = &self.vol.files[i];
+        let image = file.name.str().rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pbm"))
+            && self.vol.enabled[8]
+            && crate::media::Bitmaps::parse(file.data.str()).is_some();
+        self.open_in(i, if image { 8 } else { 1 });
+    }
+    fn open_in(&mut self, i: usize, app: usize) {
         if self.vol.files[i].trash || self.vol.files[i].name.len == 0 {
             return;
         }
@@ -619,7 +632,11 @@ impl Desk {
         }
         self.doc = i;
         self.cursor = self.vol.files[i].data.len;
-        self.raise(1)
+        for view in [1, 8] {
+            crate::process::invalidate_gui(view);
+            self.mark_app_client_damage(view);
+        }
+        self.raise(app)
     }
     fn matches(&self) -> impl Iterator<Item = usize> + '_ {
         (0..19).filter(|&i| {
@@ -656,7 +673,7 @@ impl Desk {
             if i < 11 {
                 self.raise(i)
             } else {
-                self.open(i - 11)
+                self.open_default(i - 11)
             }
         }
     }
@@ -850,6 +867,11 @@ impl Desk {
                     }
                 }
                 for k in 0..res.intent_count {
+                    if matches!(res.intents[k].kind, crate::display_proto::INTENT_WRITER_PASTE
+                        | crate::display_proto::INTENT_FILE_PASTE) && !res.clipboard_requested
+                    {
+                        continue;
+                    }
                     // Never clear a document on a failed, stale or partial copy.
                     if res.intents[k].kind == crate::display_proto::INTENT_WRITER_CUT
                         && (!res.clipboard_updated
@@ -966,6 +988,13 @@ impl Desk {
                 }
                 let (clip, _) = crate::process::clipboard_get();
                 if clip.is_empty() {
+                    return;
+                }
+                let used = if self.writer_sel_all { 0 } else { self.vol.files[self.doc].data.len };
+                if clip.len() > 2048 - used || !clip.iter().all(|&b| b.is_ascii_graphic() || b == 32 || b == 10) {
+                    self.notice.set("Paste needs printable text that fits in 2048 bytes.");
+                    self.raise(7);
+                    crate::process::invalidate_gui(7);
                     return;
                 }
                 let prev_cursor = self.cursor;
@@ -1315,10 +1344,7 @@ impl Desk {
                             self.open(idx);
                             log("DND_OK\n");
                         } else if app_id == 8 {
-                            self.doc = idx;
-                            self.playing = false;
-                            self.frame = 0;
-                            self.raise(8);
+                            self.open_in(idx, 8);
                             log("DND_OK\n");
                         } else if app_id == 2 {
                             self.raise(2);
