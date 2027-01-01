@@ -2,11 +2,14 @@
 //! reclamation, zero-on-alloc, and wipe-on-free to prevent cross-task leaks.
 #![allow(dead_code)]
 
+extern crate alloc;
+
 use crate::hal::{log, Pool};
 use core::sync::atomic::{AtomicBool, Ordering::*};
 
 pub const PAGE_SIZE: usize = 4096;
-pub const MAX_FRAMES: usize = 1024; // 4 MiB managed pool
+pub const MAX_FRAMES: usize = 4096; // Up to 16 MiB managed pool
+const SMALL_FRAMES: usize = 2048; // 8 MiB on < 128 MiB RAM
 const BITMAP_WORDS: usize = MAX_FRAMES / 64;
 
 static LOCK: AtomicBool = AtomicBool::new(false);
@@ -35,6 +38,7 @@ impl Drop for LockGuard {
 
 struct State {
     base: usize,
+    active_frames: usize,
     initialized: bool,
     // Bit 1 = allocated, bit 0 = free.
     bitmap: [u64; BITMAP_WORDS],
@@ -44,6 +48,7 @@ impl State {
     const fn new() -> Self {
         Self {
             base: 0,
+            active_frames: 0,
             initialized: false,
             bitmap: [0; BITMAP_WORDS],
         }
@@ -66,7 +71,8 @@ impl State {
 
     fn used_count(&self) -> usize {
         let mut used = 0usize;
-        for w in self.bitmap {
+        let words = self.active_frames.div_ceil(64);
+        for &w in &self.bitmap[..words] {
             used += w.count_ones() as usize;
         }
         used
@@ -80,18 +86,44 @@ unsafe fn state_mut() -> &'static mut State {
     &mut *(&raw mut STATE)
 }
 
-/// Carve `MAX_FRAMES` contiguous 4 KiB pages from `pool` and initialize the
-/// frame bitmap to all-free.
-pub unsafe fn init(pool: &mut Pool) {
-    let base = pool.alloc(MAX_FRAMES).expect("vmm pool exhausted");
+/// Carve `2048` (on `< 128 MiB` RAM) or `4096` (on `>= 128 MiB` RAM) contiguous
+/// 4 KiB pages from `pool` and initialize the frame bitmap to all-free.
+pub unsafe fn init(pool: &mut Pool, ram_pages: usize) {
+    let frames = if ram_pages < 32768 {
+        SMALL_FRAMES
+    } else {
+        MAX_FRAMES
+    };
+    let base = pool.alloc(frames).expect("vmm pool exhausted");
     {
         let _guard = LockGuard::acquire();
         let st = state_mut();
         st.base = base;
+        st.active_frames = frames;
         st.bitmap = [0; BITMAP_WORDS];
         st.initialized = true;
     }
     log("VMM_INIT\n");
+}
+
+pub fn capacity() -> usize {
+    let _guard = LockGuard::acquire();
+    let st = unsafe { state_mut() };
+    if st.initialized {
+        st.active_frames
+    } else {
+        0
+    }
+}
+
+pub fn range() -> (usize, usize) {
+    let _guard = LockGuard::acquire();
+    let st = unsafe { state_mut() };
+    if st.initialized {
+        (st.base, st.base + st.active_frames * PAGE_SIZE)
+    } else {
+        (0, 0)
+    }
 }
 
 /// Allocate a single zeroed 4 KiB physical frame.
@@ -103,11 +135,12 @@ pub fn alloc_frame() -> Option<usize> {
             return None;
         }
         let mut found = None;
-        for (wi, word) in st.bitmap.iter_mut().enumerate() {
+        let words = st.active_frames.div_ceil(64);
+        for (wi, word) in st.bitmap[..words].iter_mut().enumerate() {
             if *word != u64::MAX {
                 let bit = (!*word).trailing_zeros() as usize;
                 let idx = wi * 64 + bit;
-                if idx < MAX_FRAMES {
+                if idx < st.active_frames {
                     *word |= 1u64 << bit;
                     found = Some(st.base + idx * PAGE_SIZE);
                     break;
@@ -122,19 +155,16 @@ pub fn alloc_frame() -> Option<usize> {
 
 /// Allocate `n` contiguous zeroed 4 KiB physical frames.
 pub fn alloc_contiguous(n: usize) -> Option<usize> {
-    if n == 0 || n > MAX_FRAMES {
-        return None;
-    }
     let addr = {
         let _guard = LockGuard::acquire();
         let st = unsafe { state_mut() };
-        if !st.initialized {
+        if !st.initialized || n == 0 || n > st.active_frames {
             return None;
         }
         let mut run = 0usize;
         let mut start = 0usize;
         let mut found = None;
-        for idx in 0..MAX_FRAMES {
+        for idx in 0..st.active_frames {
             if !st.is_used(idx) {
                 if run == 0 {
                     start = idx;
@@ -170,7 +200,7 @@ pub fn free_frame(addr: usize) -> Result<(), &'static str> {
     }
     let end = st
         .base
-        .checked_add(MAX_FRAMES * PAGE_SIZE)
+        .checked_add(st.active_frames * PAGE_SIZE)
         .ok_or("out of range")?;
     if addr < st.base || addr >= end {
         return Err("out of range");
@@ -194,13 +224,16 @@ pub fn stats() -> (usize, usize) {
         return (0, 0);
     }
     let used = st.used_count();
-    (used, MAX_FRAMES - used)
+    (used, st.active_frames - used)
 }
 
 #[cfg(user_probe)]
 pub unsafe fn tests() {
-    // 1. Initial stats must be (0, MAX_FRAMES).
-    assert_eq!(stats(), (0, MAX_FRAMES));
+    let total = capacity();
+    assert!(total == SMALL_FRAMES || total == MAX_FRAMES);
+
+    // 1. Initial stats must be (0, total).
+    assert_eq!(stats(), (0, total));
 
     // 2. Single allocation is page-aligned and zeroed; sentinel write works.
     let f1 = alloc_frame().expect("alloc_frame failed");
@@ -212,12 +245,12 @@ pub unsafe fn tests() {
     p1[0] = 0xAA;
     p1[PAGE_SIZE / 2] = 0x55;
     p1[PAGE_SIZE - 1] = 0xFE;
-    assert_eq!(stats(), (1, MAX_FRAMES - 1));
+    assert_eq!(stats(), (1, total - 1));
 
     // 3. Free succeeds; double-free is rejected.
     assert!(free_frame(f1).is_ok());
     assert_eq!(free_frame(f1), Err("double free"));
-    assert_eq!(stats(), (0, MAX_FRAMES));
+    assert_eq!(stats(), (0, total));
 
     // 4. Reallocating returns a zeroed page (previous sentinel bytes wiped).
     let f2 = alloc_frame().expect("re-alloc_frame failed");
@@ -236,14 +269,14 @@ pub unsafe fn tests() {
         let _guard = LockGuard::acquire();
         state_mut().base
     };
-    assert!(free_frame(base + MAX_FRAMES * PAGE_SIZE).is_err());
+    assert!(free_frame(base + total * PAGE_SIZE).is_err());
 
     // 6. Contiguous allocation checks.
     assert!(alloc_contiguous(0).is_none());
-    assert!(alloc_contiguous(MAX_FRAMES + 1).is_none());
+    assert!(alloc_contiguous(total + 1).is_none());
     let c = alloc_contiguous(4).expect("alloc_contiguous(4) failed");
     assert_eq!(c % PAGE_SIZE, 0);
-    assert_eq!(stats(), (4, MAX_FRAMES - 4));
+    assert_eq!(stats(), (4, total - 4));
     let cp = core::slice::from_raw_parts(c as *const u8, 4 * PAGE_SIZE);
     for &b in cp.iter() {
         assert_eq!(b, 0);
@@ -251,20 +284,20 @@ pub unsafe fn tests() {
     for i in 0..4 {
         assert!(free_frame(c + i * PAGE_SIZE).is_ok());
     }
-    assert_eq!(stats(), (0, MAX_FRAMES));
+    assert_eq!(stats(), (0, total));
 
     // 7. Exhaust all frames, verify None, then free all and verify zero leaks.
-    let mut addrs = [0usize; MAX_FRAMES];
-    for slot in addrs.iter_mut() {
-        *slot = alloc_frame().expect("exhaustion alloc failed");
+    let mut addrs = alloc::vec::Vec::with_capacity(total);
+    for _ in 0..total {
+        addrs.push(alloc_frame().expect("exhaustion alloc failed"));
     }
-    assert_eq!(stats(), (MAX_FRAMES, 0));
+    assert_eq!(stats(), (total, 0));
     assert!(alloc_frame().is_none());
     assert!(alloc_contiguous(1).is_none());
-    for &a in addrs.iter() {
+    for a in addrs {
         assert!(free_frame(a).is_ok());
     }
-    assert_eq!(stats(), (0, MAX_FRAMES));
+    assert_eq!(stats(), (0, total));
 
     log("VMM_OK\n");
 }

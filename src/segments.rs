@@ -16,6 +16,54 @@ static mut GDT: [[u64; 7]; 2] = [BASE_GDT; 2];
 static mut TSS: [[u8; 104]; 2] = [[0; 104]; 2];
 static mut EMERGENCY: [usize; 2] = [0; 2];
 
+const IA32_EFER: u32 = 0xC000_0080;
+const IA32_STAR: u32 = 0xC000_0081;
+const IA32_LSTAR: u32 = 0xC000_0082;
+const IA32_FMASK: u32 = 0xC000_0084;
+pub const IA32_FS_BASE: u32 = 0xC000_0100;
+pub const IA32_GS_BASE: u32 = 0xC000_0101;
+pub const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+
+#[inline]
+pub unsafe fn rdmsr(msr: u32) -> u64 {
+    let lo: u32;
+    let hi: u32;
+    asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi);
+    ((hi as u64) << 32) | (lo as u64)
+}
+
+#[inline]
+pub unsafe fn wrmsr(msr: u32, val: u64) {
+    let lo = val as u32;
+    let hi = (val >> 32) as u32;
+    asm!("wrmsr", in("ecx") msr, in("eax") lo, in("edx") hi);
+}
+
+pub unsafe fn init_syscall_msrs() {
+    let efer = rdmsr(IA32_EFER) | 1 | (1 << 11); // SCE | NXE
+    wrmsr(IA32_EFER, efer);
+    let star = (0x0020u64 << 48) | (0x0008u64 << 32);
+    wrmsr(IA32_STAR, star);
+    wrmsr(IA32_LSTAR, syscall_entry as *const () as usize as u64);
+    wrmsr(IA32_FMASK, 0x4700);
+    wrmsr(IA32_FS_BASE, 0);
+    wrmsr(IA32_GS_BASE, 0);
+    wrmsr(IA32_KERNEL_GS_BASE, 0);
+}
+
+pub unsafe fn ranges() -> [(usize, usize); 4] {
+    let e0 = EMERGENCY[0];
+    let e1 = EMERGENCY[1];
+    let t0 = (&raw const TSS[0]) as usize;
+    let t1 = (&raw const TSS[1]) as usize;
+    [
+        (e0, if e0 != 0 { e0 + 16384 } else { 0 }),
+        (e1, if e1 != 0 { e1 + 16384 } else { 0 }),
+        (t0, t0 + 104),
+        (t1, t1 + 104),
+    ]
+}
+
 pub unsafe fn install(cpu: usize, stack: usize, rsp0: usize) {
     assert!(cpu < 2);
     EMERGENCY[cpu] = stack;
@@ -31,6 +79,7 @@ pub unsafe fn install(cpu: usize, stack: usize, rsp0: usize) {
         "2:","mov ax,16","mov ss,ax","mov ds,ax","mov es,ax",
         "xor eax,eax","mov fs,ax","mov gs,ax","mov ax,24","ltr ax",
         table=in(reg)&desc,out("rax")_);
+    init_syscall_msrs();
     if cpu == 0 {
         log("GDT\n")
     } else {
@@ -53,6 +102,7 @@ global_asm!(
 );
 extern "C" {
     pub fn page_fault();
+    fn syscall_entry();
 }
 #[no_mangle]
 unsafe extern "C" fn report_page_fault(frame: *const usize, address: usize) -> ! {

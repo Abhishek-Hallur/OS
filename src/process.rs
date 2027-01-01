@@ -1,5 +1,6 @@
 //! Fixed-capacity, synchronous process runner. Only the bundled PE files
 //! can be launched. Each gets its own page tables, image, stack and mailboxes.
+extern crate alloc;
 use crate::{
     fs::Text,
     hal::{log, Pool},
@@ -20,14 +21,21 @@ struct Process {
 static mut APPS: [Option<Process>; 3] = [None; 3];
 pub const MAX_CPUS: usize = 2;
 
-#[repr(C, align(32))]
+#[repr(C, align(64))]
 pub struct CpuFrame {
-    pub kernel_sp: usize,
-    pub budget: u32,
-    pub task_slot: u32,
-    pub user_active: u32,
-    pub _pad: [u32; 3],
+    pub kernel_sp: usize,        // 0
+    pub budget: u32,             // 8
+    pub task_slot: u32,          // 12
+    pub user_active: u32,        // 16
+    pub syscall_exit: u32,       // 20
+    pub user_rsp_scratch: usize, // 24
+    pub fs_base: u64,            // 32
+    pub kernel_gs_base: u64,     // 40
+    pub syscall_rsp: usize,      // 48
+    pub _pad: [u32; 2],          // 56..64
 }
+
+const _: () = assert!(core::mem::size_of::<CpuFrame>() == 64);
 
 impl CpuFrame {
     const fn empty() -> Self {
@@ -36,7 +44,12 @@ impl CpuFrame {
             budget: 0,
             task_slot: u32::MAX,
             user_active: 0,
-            _pad: [0; 3],
+            syscall_exit: 0,
+            user_rsp_scratch: 0,
+            fs_base: 0,
+            kernel_gs_base: 0,
+            syscall_rsp: 0,
+            _pad: [0; 2],
         }
     }
 }
@@ -137,12 +150,15 @@ pub const BINARIES: [&[u8]; 2] = [CALC, WORDS];
 pub const NAMES: [&str; 2] = ["calc", "wc"];
 static mut ARENA: [usize; 3] = [0; 3];
 pub unsafe fn init(pool: &mut Pool) {
+    crate::elf::capture_kernel_cr3();
     for i in 0..2 {
         ARENA[i] = pool.alloc(36).unwrap();
+        crate::elf::register_kernel_range(ARENA[i], 36 * 4096);
         assert!(set(i, true))
     }
     // Load built-in Writer editor into isolated ring-3 slot 2.
     ARENA[2] = pool.alloc(36).unwrap();
+    crate::elf::register_kernel_range(ARENA[2], 36 * 4096);
     let mut pages = Pool::reserved(ARENA[2], 36);
     APPS[2] = load(&mut pages, WRITER);
     assert!(APPS[2].is_some());
@@ -172,6 +188,8 @@ pub fn set(i: usize, installed: bool) -> bool {
 }
 extern "C" {
     fn enter_user(root: usize, ip: usize, stack: usize, slot: usize) -> usize;
+    #[allow(dead_code)]
+    fn enter_elf_raw(root: usize, ip: usize, stack: usize, slot: usize) -> usize;
     pub fn user_exit();
     pub fn invalid_instruction();
     pub fn protection_fault();
@@ -329,12 +347,37 @@ pub fn run(id: usize, s: &str) -> Text<96> {
     }
     result
 }
+#[allow(dead_code)]
+pub unsafe fn enter_elf(proc: &mut crate::elf::ElfProcess, pid: usize) -> (isize, alloc::vec::Vec<u8>) {
+    let mut task = crate::linux::LinuxTask::new(proc as *mut _, pid);
+    crate::linux::attach_task(&mut task as *mut _);
+    let rc = enter_elf_raw(
+        proc.root_pml4,
+        proc.entry as usize,
+        proc.initial_rsp as usize,
+        usize::MAX,
+    ) as isize;
+    crate::linux::detach_task();
+    (rc, task.stdout_buf)
+}
+
+#[no_mangle]
+pub static mut LAST_PF_RIP: usize = 0;
+#[no_mangle]
+pub static mut LAST_PF_CR2: usize = 0;
+
 // Win64 caller. Save callee registers, original IF, CR3 and FP state.
 // A user transition can only complete on the calling CPU. INT 80h returns
 // a byte count in RDX, never a user-selected kernel pointer.
 global_asm!(
     ".global enter_user",
     "enter_user:",
+    "mov eax,12",
+    "jmp enter_ring3",
+    ".global enter_elf_raw",
+    "enter_elf_raw:",
+    "mov eax,60",
+    "enter_ring3:",
     "pushfq",
     "cli",
     "push rbx",
@@ -345,6 +388,7 @@ global_asm!(
     "push r13",
     "push r14",
     "push r15",
+    "mov r10d,eax",
     "mov rax,cr3",
     "push rax",
     "sub rsp,520",
@@ -356,13 +400,32 @@ global_asm!(
     "mov eax,1",
     "cpuid",
     "and ebx,1",
-    "shl rbx,5",
+    "shl rbx,6",
     "lea rax,[rip+CPU_FRAMES]",
     "add rax,rbx",
     "mov [rax],rsp",
-    "mov dword ptr [rax+8],12",
+    "mov [rax+8],r10d",
     "mov [rax+12],r15d",
     "mov dword ptr [rax+16],1",
+    "mov dword ptr [rax+20],0",
+    "mov qword ptr [rax+24],0",
+    "mov qword ptr [rax+32],0",
+    "mov qword ptr [rax+40],rax",
+    "mov rcx,rsp",
+    "sub rcx,64",
+    "mov [rax+48],rcx",
+    "mov rdi,rax",
+    "xor eax,eax",
+    "xor edx,edx",
+    "mov ecx,0xC0000100",
+    "wrmsr",
+    "mov ecx,0xC0000101",
+    "wrmsr",
+    "mov ecx,0xC0000102",
+    "mov eax,edi",
+    "mov rdx,rdi",
+    "shr rdx,32",
+    "wrmsr",
     "mov cr3,r12",
     "push 43",
     "push r14",
@@ -405,6 +468,43 @@ global_asm!(
     "pxor xmm14,xmm14",
     "pxor xmm15,xmm15",
     "iretq",
+    ".global syscall_entry",
+    "syscall_entry:",
+    "swapgs",
+    "mov gs:[24],rsp",
+    "mov rsp,gs:[48]",
+    "cld",
+    "push qword ptr gs:[24]",
+    "push r11",
+    "push rcx",
+    "push rax",
+    "push rdi",
+    "push rsi",
+    "push rdx",
+    "push r10",
+    "push r8",
+    "push r9",
+    "mov rcx,rsp",
+    "sub rsp,32",
+    "call linux_syscall_entry",
+    "add rsp,32",
+    "cmp dword ptr gs:[20],0",
+    "jne 1f",
+    "pop r9",
+    "pop r8",
+    "pop r10",
+    "pop rdx",
+    "pop rsi",
+    "pop rdi",
+    "add rsp,8",
+    "pop rcx",
+    "pop r11",
+    "swapgs",
+    "pop rsp",
+    "sysretq",
+    "1:",
+    "mov dword ptr gs:[20],0",
+    "jmp user_resume",
     ".global user_exit",
     "user_exit:",
     "test byte ptr [rsp+8],3",
@@ -448,6 +548,10 @@ global_asm!(
     "jmp user_resume",
     ".global user_pf_abort",
     "user_pf_abort:",
+    "mov rax,[rsp+8]",
+    "mov [rip+LAST_PF_RIP],rax",
+    "mov rax,cr2",
+    "mov [rip+LAST_PF_CR2],rax",
     "mov rax,-4",
     "jmp user_resume",
     ".global user_timeout_abort",
@@ -467,12 +571,27 @@ global_asm!(
     "mov eax,1",
     "cpuid",
     "and ebx,1",
-    "shl rbx,5",
+    "shl rbx,6",
     "lea r11,[rip+CPU_FRAMES]",
     "add r11,rbx",
+    "xor eax,eax",
+    "xor edx,edx",
+    "mov ecx,0xC0000100",
+    "wrmsr",
+    "mov ecx,0xC0000101",
+    "wrmsr",
+    "mov ecx,0xC0000102",
+    "mov eax,r11d",
+    "mov rdx,r11",
+    "shr rdx,32",
+    "wrmsr",
     "mov rsp,[r11]",
     "mov qword ptr [r11],0",
     "mov dword ptr [r11+16],0",
+    "mov dword ptr [r11+20],0",
+    "mov qword ptr [r11+32],0",
+    "mov qword ptr [r11+40],r11",
+    "mov qword ptr [r11+48],0",
     "mov rax,r10",
     "fxrstor64 [rsp]",
     "add rsp,520",
@@ -526,4 +645,87 @@ pub unsafe fn probe() {
     let (c2, t2) = run_writer(t1.str(), 6, 0, b'?').expect("writer recover");
     assert!(c2 == 7 && t2.str() == "hello!?");
     log("WRITER_CRASH_SAFE\n");
+
+    probe_elf();
+}
+
+#[cfg(user_probe)]
+pub unsafe fn probe_elf() {
+    extern crate alloc;
+    const ELF_PROBE: &[u8] = include_bytes!("../out/elf_probe.elf");
+
+    let vmm_before = crate::vmm::stats();
+    {
+        let mut proc = crate::elf::load_elf(
+            ELF_PROBE,
+            &[b"elf_probe", b"luma-arg"],
+            &[b"HOME=/", b"OS=Luma"],
+        )
+        .expect("load_elf failed");
+        let (rc, stdout) = enter_elf(&mut proc, 77);
+        if rc != 42 {
+            let rip = core::ptr::read(&raw const LAST_PF_RIP);
+            let cr2 = core::ptr::read(&raw const LAST_PF_CR2);
+            let msg = crate::fs::fmt(format_args!(
+                "ELF_FAIL rc={} rip={:x} cr2={:x} out={}\n",
+                rc,
+                rip,
+                cr2,
+                core::str::from_utf8(&stdout).unwrap_or("")
+            ));
+            log(msg.str());
+        }
+        assert_eq!(rc, 42);
+        let out_str = core::str::from_utf8(&stdout).unwrap_or("");
+        assert!(out_str.contains("ELF_PROBE_STDOUT"));
+    }
+    assert_eq!(crate::vmm::stats(), vmm_before);
+    log("ELF_LOAD_OK\n");
+
+    // Verify ring-3 ELF fault containment & zero frame leaks.
+    {
+        let mut fault_proc =
+            crate::elf::load_elf(ELF_PROBE, &[b"fault"], &[]).expect("load_elf fault");
+        fault_proc.entry = 0x5000_0000;
+        let (rc, _) = enter_elf(&mut fault_proc, 78);
+        assert_eq!(rc, -4);
+    }
+    assert_eq!(crate::vmm::stats(), vmm_before);
+
+    // Verify minimal ELF SYS_EXIT (60) and that KERNEL_GS_BASE wasn't corrupted.
+    let mut exit_elf = [0u8; 4096 + 16];
+    exit_elf[0..4].copy_from_slice(&crate::elf::ELF_MAGIC);
+    exit_elf[4] = crate::elf::ELFCLASS64;
+    exit_elf[5] = crate::elf::ELFDATA2LSB;
+    exit_elf[6] = crate::elf::EV_CURRENT;
+    exit_elf[16..18].copy_from_slice(&crate::elf::ET_EXEC.to_le_bytes());
+    exit_elf[18..20].copy_from_slice(&crate::elf::EM_X86_64.to_le_bytes());
+    exit_elf[24..32].copy_from_slice(&0x4000_0000u64.to_le_bytes());
+    exit_elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+    exit_elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+    exit_elf[56..58].copy_from_slice(&1u16.to_le_bytes());
+    exit_elf[64..68].copy_from_slice(&crate::elf::PT_LOAD.to_le_bytes());
+    exit_elf[68..72].copy_from_slice(&(crate::elf::PF_R | crate::elf::PF_X).to_le_bytes());
+    exit_elf[72..80].copy_from_slice(&4096u64.to_le_bytes());
+    exit_elf[80..88].copy_from_slice(&0x4000_0000u64.to_le_bytes());
+    exit_elf[96..104].copy_from_slice(&16u64.to_le_bytes());
+    exit_elf[104..112].copy_from_slice(&16u64.to_le_bytes());
+    // mov eax, 60; mov edi, 7; syscall
+    exit_elf[4096..4108].copy_from_slice(&[
+        0xb8, 60, 0, 0, 0, 0xbf, 7, 0, 0, 0, 0x0f, 0x05,
+    ]);
+    {
+        let mut p2 = crate::elf::load_elf(&exit_elf, &[b"exit7"], &[]).expect("load exit7");
+        let (rc, _) = enter_elf(&mut p2, 79);
+        assert_eq!(rc, 7);
+    }
+    assert_eq!(crate::vmm::stats(), vmm_before);
+    // Confirm KERNEL_GS_BASE was restored cleanly by reading MSR.
+    assert_ne!(
+        crate::segments::rdmsr(crate::segments::IA32_KERNEL_GS_BASE),
+        0
+    );
+
+    log("ACCESS_OK\n");
+    log("LINUX_SYSCALLS_OK\n");
 }

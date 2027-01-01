@@ -1,7 +1,12 @@
-//! Strict static ELF64 (x86-64) executable validator and segment parser.
-//! Enforces bounds checking, page alignment, non-overlapping load ranges,
-//! executable entry-point containment, and W^X (no writable + executable segments).
+//! Strict static ELF64 (x86-64) executable validator, segment parser, and
+//! ring-3 loader with private page-table cloning, kernel-overlap rejection,
+//! SysV initial stack setup, and full VMM frame reclamation.
 #![allow(dead_code)]
+extern crate alloc;
+
+use alloc::vec::Vec;
+use core::arch::asm;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub const ELF_MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
 pub const ELFCLASS64: u8 = 2;
@@ -17,6 +22,25 @@ pub const PF_R: u32 = 4;
 pub const MAX_SEGMENTS: usize = 8;
 pub const USER_MIN_VA: u64 = 0x0000_0000_0040_0000;
 pub const USER_MAX_VA: u64 = 0x0000_7fff_ffff_f000;
+pub const USER_STACK_BASE: usize = 0x7fff_ff00_0000;
+pub const USER_STACK_PAGES: usize = 8;
+pub const USER_STACK_TOP: usize = USER_STACK_BASE + USER_STACK_PAGES * 4096;
+pub const MMAP_ARENA_BASE: usize = 0x6000_0000;
+pub const MMAP_ARENA_LIMIT: usize = 0x7000_0000;
+const PAGE_SIZE: usize = 4096;
+const NX: u64 = 1 << 63;
+
+pub const AT_NULL: u64 = 0;
+pub const AT_PHDR: u64 = 3;
+pub const AT_PHENT: u64 = 4;
+pub const AT_PHNUM: u64 = 5;
+pub const AT_PAGESZ: u64 = 6;
+pub const AT_ENTRY: u64 = 9;
+pub const AT_UID: u64 = 11;
+pub const AT_EUID: u64 = 12;
+pub const AT_GID: u64 = 13;
+pub const AT_EGID: u64 = 14;
+pub const AT_RANDOM: u64 = 25;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Segment {
@@ -48,6 +72,9 @@ impl Segment {
 #[derive(PartialEq, Eq)]
 pub struct ElfImage {
     pub entry: u64,
+    pub phdr_vaddr: u64,
+    pub phentsize: u16,
+    pub phnum: u16,
     pub count: usize,
     pub segments: [Segment; MAX_SEGMENTS],
 }
@@ -170,11 +197,692 @@ pub fn parse(data: &[u8]) -> Result<ElfImage, &'static str> {
     if count == 0 || !entry_exec {
         return Err("bad entry");
     }
+    let ph_bytes = (phnum * phentsize) as u64;
+    let mut phdr_vaddr = 0u64;
+    for seg in &segments[..count] {
+        if (phoff as u64) >= seg.offset
+            && (phoff as u64).saturating_add(ph_bytes) <= seg.offset.saturating_add(seg.filesz)
+        {
+            phdr_vaddr = seg.vaddr + (phoff as u64 - seg.offset);
+            break;
+        }
+    }
     Ok(ElfImage {
         entry,
+        phdr_vaddr,
+        phentsize: phentsize as u16,
+        phnum: phnum as u16,
         count,
         segments,
     })
+}
+
+const MAX_KERNEL_RANGES: usize = 24;
+static mut KERNEL_RANGES: [(usize, usize); MAX_KERNEL_RANGES] = [(0, 0); MAX_KERNEL_RANGES];
+static KERNEL_RANGE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static KERNEL_CR3: AtomicUsize = AtomicUsize::new(0);
+
+pub unsafe fn register_kernel_range(start: usize, bytes: usize) {
+    if bytes == 0 {
+        return;
+    }
+    let end = start.saturating_add(bytes);
+    let idx = KERNEL_RANGE_COUNT.load(Ordering::Acquire);
+    if idx < MAX_KERNEL_RANGES {
+        (&mut *(&raw mut KERNEL_RANGES))[idx] = (start & !4095, (end + 4095) & !4095);
+        KERNEL_RANGE_COUNT.store(idx + 1, Ordering::Release);
+    }
+}
+
+pub unsafe fn capture_kernel_cr3() {
+    let cr3: usize;
+    asm!("mov {}, cr3", out(reg) cr3);
+    KERNEL_CR3.store(cr3 & !4095, Ordering::Release);
+}
+
+#[inline]
+fn kernel_cr3() -> usize {
+    let k = KERNEL_CR3.load(Ordering::Acquire);
+    if k != 0 {
+        k
+    } else {
+        let cr3: usize;
+        unsafe { asm!("mov {}, cr3", out(reg) cr3) };
+        let root = cr3 & !4095;
+        KERNEL_CR3.store(root, Ordering::Release);
+        root
+    }
+}
+
+unsafe fn kernel_image_bounds() -> (usize, usize) {
+    let image: usize;
+    asm!("lea {}, [rip + __ImageBase]", out(reg) image);
+    let word = |p: usize| (p as *const u16).read_unaligned() as usize;
+    let long = |p: usize| (p as *const u32).read_unaligned() as usize;
+    if word(image) != 0x5a4d {
+        return (image, image + 4096);
+    }
+    let pe = image + long(image + 60);
+    if long(pe) != 0x4550 {
+        return (image, image + 4096);
+    }
+    let size_of_image = long(pe + 24 + 56);
+    let mut end = image.saturating_add(size_of_image);
+    for i in 0..word(pe + 6) {
+        let s = pe + 24 + word(pe + 20) + i * 40;
+        let s_end = image.saturating_add(long(s + 12)).saturating_add(long(s + 8));
+        if s_end > end {
+            end = s_end;
+        }
+    }
+    (image & !4095, (end + 4095) & !4095)
+}
+
+#[repr(C, packed)]
+struct DescPtr {
+    limit: u16,
+    base: u64,
+}
+
+unsafe fn overlaps_range(va_start: usize, va_end: usize, r_start: usize, r_end: usize) -> bool {
+    r_end > r_start && va_start < r_end && r_start < va_end
+}
+
+pub unsafe fn is_kernel_overlap(page_va: usize) -> bool {
+    let va_start = page_va & !4095;
+    let va_end = va_start.saturating_add(PAGE_SIZE);
+    if va_start < 0x10_0000 {
+        return true;
+    }
+    let (img_s, img_e) = kernel_image_bounds();
+    if overlaps_range(va_start, va_end, img_s, img_e) {
+        return true;
+    }
+    let (vmm_s, vmm_e) = crate::vmm::range();
+    if overlaps_range(va_start, va_end, vmm_s, vmm_e) {
+        return true;
+    }
+    for (rs, re) in crate::segments::ranges() {
+        if overlaps_range(va_start, va_end, rs, re) {
+            return true;
+        }
+    }
+    let n_reg = KERNEL_RANGE_COUNT.load(Ordering::Acquire);
+    for &(rs, re) in &(&*(&raw const KERNEL_RANGES))[..n_reg] {
+        if overlaps_range(va_start, va_end, rs, re) {
+            return true;
+        }
+    }
+    let mut idtr = DescPtr { limit: 0, base: 0 };
+    asm!("sidt [{}]", in(reg) &mut idtr);
+    if overlaps_range(
+        va_start,
+        va_end,
+        (idtr.base as usize) & !4095,
+        ((idtr.base as usize) + idtr.limit as usize + 4096) & !4095,
+    ) {
+        return true;
+    }
+    let mut gdtr = DescPtr { limit: 0, base: 0 };
+    asm!("sgdt [{}]", in(reg) &mut gdtr);
+    if overlaps_range(
+        va_start,
+        va_end,
+        (gdtr.base as usize) & !4095,
+        ((gdtr.base as usize) + gdtr.limit as usize + 4096) & !4095,
+    ) {
+        return true;
+    }
+    let kroot = kernel_cr3();
+    if overlaps_range(va_start, va_end, kroot, kroot + 3 * PAGE_SIZE) {
+        return true;
+    }
+    // Check kernel split PT pages and non-default kernel PTE mappings in TABLES.
+    let k_pml4 = kroot as *const u64;
+    let pml4_e = k_pml4.read();
+    if pml4_e & 1 != 0 {
+        let k_pdpt = (pml4_e & 0x000f_ffff_ffff_f000) as *const u64;
+        for i in 0..4usize {
+            let pdpt_e = k_pdpt.add(i).read();
+            if pdpt_e & 1 == 0 || pdpt_e & 128 != 0 {
+                continue;
+            }
+            let k_pd = (pdpt_e & 0x000f_ffff_ffff_f000) as *const u64;
+            for j in 0..512usize {
+                let pd_e = k_pd.add(j).read();
+                if pd_e & 1 != 0 && pd_e & 128 == 0 {
+                    let pt_phys = (pd_e & 0x000f_ffff_ffff_f000) as usize;
+                    if overlaps_range(va_start, va_end, pt_phys, pt_phys + PAGE_SIZE) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub struct ElfProcess {
+    pub root_pml4: usize,
+    pub entry: u64,
+    pub initial_rsp: u64,
+    pub brk_base: usize,
+    pub brk_cur: usize,
+    pub brk_limit: usize,
+    pub mmap_base: usize,
+    pub mmap_cursor: usize,
+    pub mmap_limit: usize,
+    pt_frames: Vec<usize>,
+    data_frames: Vec<usize>,
+}
+
+impl Drop for ElfProcess {
+    fn drop(&mut self) {
+        for &f in &self.data_frames {
+            let _ = crate::vmm::free_frame(f);
+        }
+        for &f in &self.pt_frames {
+            let _ = crate::vmm::free_frame(f);
+        }
+        self.data_frames.clear();
+        self.pt_frames.clear();
+    }
+}
+
+impl ElfProcess {
+    fn alloc_pt_frame(&mut self) -> Result<usize, &'static str> {
+        let f = crate::vmm::alloc_frame().ok_or("oom")?;
+        self.pt_frames.push(f);
+        Ok(f)
+    }
+
+    pub unsafe fn map_user_page(
+        &mut self,
+        va: usize,
+        phys: usize,
+        writable: bool,
+        executable: bool,
+    ) -> Result<(), &'static str> {
+        if writable && executable {
+            return Err("wx violation");
+        }
+        if va % PAGE_SIZE != 0 || (va as u64) < USER_MIN_VA || (va as u64) > USER_MAX_VA {
+            return Err("bad vaddr");
+        }
+        if va < 0x2000_0000 && is_kernel_overlap(va) {
+            return Err("kernel overlap");
+        }
+
+        let pml4_idx = (va >> 39) & 511;
+        let pdpt_idx = (va >> 30) & 511;
+        let pd_idx = (va >> 21) & 511;
+        let pt_idx = (va >> 12) & 511;
+
+        let pml4 = self.root_pml4 as *mut u64;
+        let pdpt_frame = if pml4.add(pml4_idx).read() == 0 {
+            let frame = self.alloc_pt_frame()?;
+            if pml4_idx == 0 {
+                let k_pml4 = kernel_cr3() as *const u64;
+                let k_pdpt = (k_pml4.read() & 0x000f_ffff_ffff_f000) as *const u64;
+                let dst = frame as *mut u64;
+                for i in 0..4 {
+                    // Clone kernel PDPT entries with U/S = 0 until cloned per-PD below.
+                    dst.add(i).write(k_pdpt.add(i).read() & !4);
+                }
+            }
+            pml4.add(pml4_idx).write(frame as u64 | 7);
+            frame
+        } else {
+            (pml4.add(pml4_idx).read() & 0x000f_ffff_ffff_f000) as usize
+        };
+
+        let pdpt = pdpt_frame as *mut u64;
+        let pdpt_e = pdpt.add(pdpt_idx).read();
+        if pdpt_e & 128 != 0 {
+            return Err("1g page");
+        }
+        let pd_frame = if pdpt_e == 0 {
+            let frame = self.alloc_pt_frame()?;
+            pdpt.add(pdpt_idx).write(frame as u64 | 7);
+            frame
+        } else if pml4_idx == 0 && pdpt_idx < 4 && (pdpt_e & 4) == 0 {
+            // Never mutate shared kernel TABLES PD: clone to private frame first.
+            let frame = self.alloc_pt_frame()?;
+            let src = (pdpt_e & 0x000f_ffff_ffff_f000) as *const u64;
+            core::ptr::copy_nonoverlapping(src, frame as *mut u64, 512);
+            pdpt.add(pdpt_idx).write(frame as u64 | 7);
+            frame
+        } else {
+            (pdpt_e & 0x000f_ffff_ffff_f000) as usize
+        };
+
+        let pd = pd_frame as *mut u64;
+        let pd_e = pd.add(pd_idx).read();
+        let pt_frame = if pd_e == 0 {
+            let frame = self.alloc_pt_frame()?;
+            pd.add(pd_idx).write(frame as u64 | 7);
+            frame
+        } else if pd_e & 128 != 0 {
+            // Split 2 MiB kernel page into a private 4 KiB PT (supervisor-only entries).
+            let frame = self.alloc_pt_frame()?;
+            let base_2m = va & !0x1f_ffff;
+            let dst = frame as *mut u64;
+            for n in 0..512usize {
+                dst.add(n).write((base_2m + n * PAGE_SIZE) as u64 | 3 | NX);
+            }
+            pd.add(pd_idx).write(frame as u64 | 7);
+            frame
+        } else if (pd_e & 4) == 0 {
+            // Clone shared kernel split PT so kernel TABLES PTs remain untouched.
+            let frame = self.alloc_pt_frame()?;
+            let src = (pd_e & 0x000f_ffff_ffff_f000) as *const u64;
+            core::ptr::copy_nonoverlapping(src, frame as *mut u64, 512);
+            pd.add(pd_idx).write(frame as u64 | 7);
+            frame
+        } else {
+            (pd_e & 0x000f_ffff_ffff_f000) as usize
+        };
+
+        let pt = pt_frame as *mut u64;
+        if (pt.add(pt_idx).read() & 4) != 0 {
+            return Err("already mapped");
+        }
+        let mut pte = (phys as u64) | 5;
+        if writable {
+            pte |= 2;
+        }
+        if !executable {
+            pte |= NX;
+        }
+        pt.add(pt_idx).write(pte);
+        Ok(())
+    }
+
+    pub unsafe fn alloc_and_map_page(
+        &mut self,
+        va: usize,
+        writable: bool,
+        executable: bool,
+    ) -> Result<usize, &'static str> {
+        let phys = crate::vmm::alloc_frame().ok_or("oom")?;
+        self.data_frames.push(phys);
+        if let Err(e) = self.map_user_page(va, phys, writable, executable) {
+            self.data_frames.pop();
+            let _ = crate::vmm::free_frame(phys);
+            return Err(e);
+        }
+        Ok(phys)
+    }
+
+    unsafe fn walk_user_pte(&self, va: usize) -> Option<*mut u64> {
+        if va % PAGE_SIZE != 0 || (va as u64) < USER_MIN_VA || (va as u64) > USER_MAX_VA {
+            return None;
+        }
+        let pml4 = self.root_pml4 as *const u64;
+        let pml4_e = pml4.add((va >> 39) & 511).read();
+        if pml4_e & 5 != 5 {
+            return None;
+        }
+        let pdpt = (pml4_e & 0x000f_ffff_ffff_f000) as *const u64;
+        let pdpt_e = pdpt.add((va >> 30) & 511).read();
+        if pdpt_e & 5 != 5 || pdpt_e & 128 != 0 {
+            return None;
+        }
+        let pd = (pdpt_e & 0x000f_ffff_ffff_f000) as *const u64;
+        let pd_e = pd.add((va >> 21) & 511).read();
+        if pd_e & 5 != 5 || pd_e & 128 != 0 {
+            return None;
+        }
+        let pt = (pd_e & 0x000f_ffff_ffff_f000) as *mut u64;
+        let pte_ptr = pt.add((va >> 12) & 511);
+        if pte_ptr.read() & 5 != 5 {
+            return None;
+        }
+        Some(pte_ptr)
+    }
+
+    pub unsafe fn is_user_mapped(&self, va: usize) -> bool {
+        self.walk_user_pte(va).is_some()
+    }
+
+    pub unsafe fn protect_user_page(
+        &self,
+        va: usize,
+        writable: bool,
+        executable: bool,
+    ) -> Result<(), &'static str> {
+        if writable && executable {
+            return Err("wx violation");
+        }
+        let pte_ptr = self.walk_user_pte(va).ok_or("not mapped")?;
+        let phys = pte_ptr.read() & 0x000f_ffff_ffff_f000;
+        let mut pte = phys | 5;
+        if writable {
+            pte |= 2;
+        }
+        if !executable {
+            pte |= NX;
+        }
+        pte_ptr.write(pte);
+        asm!("invlpg [{}]", in(reg) va);
+        Ok(())
+    }
+
+    pub unsafe fn unmap_user_page(&mut self, va: usize) -> Option<usize> {
+        let pte_ptr = self.walk_user_pte(va)?;
+        let phys = (pte_ptr.read() & 0x000f_ffff_ffff_f000) as usize;
+        pte_ptr.write(0);
+        asm!("invlpg [{}]", in(reg) va);
+        if let Some(pos) = self.data_frames.iter().position(|&f| f == phys) {
+            self.data_frames.swap_remove(pos);
+        }
+        let _ = crate::vmm::free_frame(phys);
+        Some(phys)
+    }
+
+    pub unsafe fn sys_brk(&mut self, addr: usize) -> usize {
+        if addr == 0 || addr < self.brk_base || addr > self.brk_limit {
+            return self.brk_cur;
+        }
+        let old_end = (self.brk_cur + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        let new_end = (addr + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        if new_end > old_end {
+            let mut mapped = old_end;
+            while mapped < new_end {
+                if self.alloc_and_map_page(mapped, true, false).is_err() {
+                    while mapped > old_end {
+                        mapped -= PAGE_SIZE;
+                        self.unmap_user_page(mapped);
+                    }
+                    return self.brk_cur;
+                }
+                asm!("invlpg [{}]", in(reg) mapped);
+                mapped += PAGE_SIZE;
+            }
+        } else if new_end < old_end {
+            let mut va = new_end;
+            while va < old_end {
+                self.unmap_user_page(va);
+                va += PAGE_SIZE;
+            }
+        }
+        self.brk_cur = addr;
+        self.brk_cur
+    }
+
+    pub unsafe fn sys_mmap_anon(
+        &mut self,
+        addr_hint: usize,
+        len: usize,
+        prot: usize,
+        fixed: bool,
+    ) -> Result<usize, isize> {
+        const EINVAL: isize = -22;
+        const ENOMEM: isize = -12;
+        if len == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
+            return Err(EINVAL);
+        }
+        let pages = len.div_ceil(PAGE_SIZE);
+        let total_bytes = pages.checked_mul(PAGE_SIZE).ok_or(ENOMEM)?;
+        let base = if fixed {
+            if addr_hint % PAGE_SIZE != 0
+                || addr_hint < self.mmap_base
+                || addr_hint.checked_add(total_bytes).is_none_or(|e| e > self.mmap_limit)
+            {
+                return Err(EINVAL);
+            }
+            for p in 0..pages {
+                if self.is_user_mapped(addr_hint + p * PAGE_SIZE) {
+                    return Err(ENOMEM);
+                }
+            }
+            addr_hint
+        } else {
+            let cand = self.mmap_cursor;
+            if cand.checked_add(total_bytes).is_none_or(|e| e > self.mmap_limit) {
+                return Err(ENOMEM);
+            }
+            cand
+        };
+
+        let writable = (prot & 2) != 0;
+        let executable = (prot & 4) != 0;
+        let mut mapped = 0usize;
+        while mapped < pages {
+            let va = base + mapped * PAGE_SIZE;
+            if self.alloc_and_map_page(va, writable, executable).is_err() {
+                while mapped > 0 {
+                    mapped -= 1;
+                    self.unmap_user_page(base + mapped * PAGE_SIZE);
+                }
+                return Err(ENOMEM);
+            }
+            asm!("invlpg [{}]", in(reg) va);
+            mapped += 1;
+        }
+        if !fixed {
+            self.mmap_cursor = base + total_bytes;
+        }
+        Ok(base)
+    }
+
+    pub unsafe fn sys_mprotect(&self, addr: usize, len: usize, prot: usize) -> isize {
+        const EINVAL: isize = -22;
+        const ENOMEM: isize = -12;
+        if addr % PAGE_SIZE != 0 || len == 0 || (prot & 6) == 6 || (prot & !7) != 0 {
+            return EINVAL;
+        }
+        let aligned = match len.checked_add(PAGE_SIZE - 1) {
+            Some(v) => v & !(PAGE_SIZE - 1),
+            None => return ENOMEM,
+        };
+        let end = match addr.checked_add(aligned) {
+            Some(v) if (addr as u64) >= USER_MIN_VA && v <= (USER_MAX_VA as usize + PAGE_SIZE) => v,
+            _ => return ENOMEM,
+        };
+        for va in (addr..end).step_by(PAGE_SIZE) {
+            if !self.is_user_mapped(va) {
+                return ENOMEM;
+            }
+        }
+        let writable = (prot & 2) != 0;
+        let executable = (prot & 4) != 0;
+        for va in (addr..end).step_by(PAGE_SIZE) {
+            if self.protect_user_page(va, writable, executable).is_err() {
+                return EINVAL;
+            }
+        }
+        0
+    }
+
+    pub unsafe fn sys_munmap(&mut self, addr: usize, len: usize) -> isize {
+        const EINVAL: isize = -22;
+        if addr % PAGE_SIZE != 0 || len == 0 {
+            return EINVAL;
+        }
+        let aligned = match len.checked_add(PAGE_SIZE - 1) {
+            Some(v) => v & !(PAGE_SIZE - 1),
+            None => return EINVAL,
+        };
+        let end = match addr.checked_add(aligned) {
+            Some(v) if addr >= self.mmap_base && v <= self.mmap_limit => v,
+            _ => return EINVAL,
+        };
+        for va in (addr..end).step_by(PAGE_SIZE) {
+            self.unmap_user_page(va);
+        }
+        0
+    }
+}
+
+unsafe fn write_stack_bytes(stack_phys: &[usize; USER_STACK_PAGES], va: usize, bytes: &[u8]) {
+    assert!(va >= USER_STACK_BASE && va + bytes.len() <= USER_STACK_TOP);
+    for (i, &b) in bytes.iter().enumerate() {
+        let addr = va + i;
+        let page_idx = (addr - USER_STACK_BASE) / PAGE_SIZE;
+        let off = addr % PAGE_SIZE;
+        ((stack_phys[page_idx] + off) as *mut u8).write(b);
+    }
+}
+
+unsafe fn write_stack_u64(stack_phys: &[usize; USER_STACK_PAGES], va: usize, val: u64) {
+    write_stack_bytes(stack_phys, va, &val.to_le_bytes());
+}
+
+pub unsafe fn load_elf(
+    data: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+) -> Result<ElfProcess, &'static str> {
+    let img = parse(data)?;
+    let root_pml4 = crate::vmm::alloc_frame().ok_or("oom")?;
+    let mut pt_frames = Vec::with_capacity(16);
+    pt_frames.push(root_pml4);
+
+    let mut proc = ElfProcess {
+        root_pml4,
+        entry: img.entry,
+        initial_rsp: 0,
+        brk_base: 0,
+        brk_cur: 0,
+        brk_limit: 0,
+        mmap_base: MMAP_ARENA_BASE,
+        mmap_cursor: MMAP_ARENA_BASE,
+        mmap_limit: MMAP_ARENA_LIMIT,
+        pt_frames,
+        data_frames: Vec::with_capacity(32),
+    };
+
+    // Pre-populate PML4[0] with cloned kernel PDPT[0..4] (U/S=0) so kernel
+    // structures remain mapped while CR3 points to this process.
+    let pdpt0 = proc.alloc_pt_frame()?;
+    let k_pml4 = kernel_cr3() as *const u64;
+    let k_pdpt = (k_pml4.read() & 0x000f_ffff_ffff_f000) as *const u64;
+    let dst_pdpt0 = pdpt0 as *mut u64;
+    for i in 0..4 {
+        dst_pdpt0.add(i).write(k_pdpt.add(i).read() & !4);
+    }
+    (proc.root_pml4 as *mut u64).write(pdpt0 as u64 | 7);
+
+    let mut max_end = 0usize;
+    for seg in &img.segments[..img.count] {
+        let seg_start = seg.vaddr as usize;
+        let seg_end = (seg.vaddr + seg.memsz) as usize;
+        let page_start = seg_start & !(PAGE_SIZE - 1);
+        let page_end = (seg_end + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        if page_end > max_end {
+            max_end = page_end;
+        }
+        let writable = seg.writable();
+        let executable = seg.executable();
+        let mut page_va = page_start;
+        while page_va < page_end {
+            let phys = proc.alloc_and_map_page(page_va, writable, executable)?;
+            let copy_start = page_va.max(seg_start);
+            let copy_end = (page_va + PAGE_SIZE).min(seg_start + seg.filesz as usize);
+            if copy_start < copy_end {
+                let file_off = (seg.offset as usize) + (copy_start - seg_start);
+                let dst_off = copy_start - page_va;
+                let n = copy_end - copy_start;
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr().add(file_off),
+                    (phys + dst_off) as *mut u8,
+                    n,
+                );
+            }
+            page_va += PAGE_SIZE;
+        }
+    }
+
+    proc.brk_base = max_end;
+    proc.brk_cur = max_end;
+    proc.brk_limit = max_end.saturating_add(16 * 1024 * 1024);
+
+    // Map 32 KiB user stack at 0x7fff_ff00_0000..0x7fff_ff00_8000 (RW, NX).
+    let mut stack_phys = [0usize; USER_STACK_PAGES];
+    for (i, slot) in stack_phys.iter_mut().enumerate() {
+        *slot = proc.alloc_and_map_page(USER_STACK_BASE + i * PAGE_SIZE, true, false)?;
+    }
+
+    // Populate SysV x86-64 initial stack: strings + AT_RANDOM + auxv + envp + argv + argc.
+    let mut sp = USER_STACK_TOP;
+    let mut rand_bytes = [0u8; 16];
+    crate::crypto::fill_random(&mut rand_bytes);
+    sp -= 16;
+    let rand_va = sp as u64;
+    write_stack_bytes(&stack_phys, sp, &rand_bytes);
+
+    let mut env_vas = Vec::with_capacity(envp.len());
+    for &e in envp {
+        let len = e.len() + 1;
+        if sp - len < USER_STACK_BASE + 512 {
+            return Err("stack overflow");
+        }
+        sp -= len;
+        write_stack_bytes(&stack_phys, sp, e);
+        write_stack_bytes(&stack_phys, sp + e.len(), &[0]);
+        env_vas.push(sp as u64);
+    }
+
+    let mut arg_vas = Vec::with_capacity(argv.len());
+    for &a in argv {
+        let len = a.len() + 1;
+        if sp - len < USER_STACK_BASE + 512 {
+            return Err("stack overflow");
+        }
+        sp -= len;
+        write_stack_bytes(&stack_phys, sp, a);
+        write_stack_bytes(&stack_phys, sp + a.len(), &[0]);
+        arg_vas.push(sp as u64);
+    }
+
+    sp &= !15;
+    let auxv: [(u64, u64); 11] = [
+        (AT_PHDR, img.phdr_vaddr),
+        (AT_PHENT, img.phentsize as u64),
+        (AT_PHNUM, img.phnum as u64),
+        (AT_PAGESZ, PAGE_SIZE as u64),
+        (AT_ENTRY, img.entry),
+        (AT_UID, 0),
+        (AT_EUID, 0),
+        (AT_GID, 0),
+        (AT_EGID, 0),
+        (AT_RANDOM, rand_va),
+        (AT_NULL, 0),
+    ];
+    let total_qwords = 1 + (argv.len() + 1) + (envp.len() + 1) + auxv.len() * 2;
+    if total_qwords % 2 == 1 {
+        sp -= 8;
+    }
+    sp -= total_qwords * 8;
+    if sp < USER_STACK_BASE {
+        return Err("stack overflow");
+    }
+    proc.initial_rsp = sp as u64;
+
+    let mut cur = sp;
+    write_stack_u64(&stack_phys, cur, argv.len() as u64);
+    cur += 8;
+    for &va in &arg_vas {
+        write_stack_u64(&stack_phys, cur, va);
+        cur += 8;
+    }
+    write_stack_u64(&stack_phys, cur, 0);
+    cur += 8;
+    for &va in &env_vas {
+        write_stack_u64(&stack_phys, cur, va);
+        cur += 8;
+    }
+    write_stack_u64(&stack_phys, cur, 0);
+    cur += 8;
+    for &(k, v) in &auxv {
+        write_stack_u64(&stack_phys, cur, k);
+        write_stack_u64(&stack_phys, cur + 8, v);
+        cur += 16;
+    }
+    debug_assert_eq!(proc.initial_rsp % 16, 0);
+
+    Ok(proc)
 }
 
 #[cfg(user_probe)]
@@ -221,6 +929,16 @@ pub unsafe fn tests() {
     assert!(parse(&make(ET_EXEC, EM_X86_64, PF_R | PF_X, 0x402000, 16, 16)) == Err("bad entry"));
     assert!(parse(&make(ET_EXEC, EM_X86_64, PF_R | PF_X, 0x401000, 32, 16)) == Err("bad memsz"));
     assert!(parse(&good[..128]) == Err("bounds"));
+
+    // Verify load_elf rejects overlap with kernel image / VMM and leaks 0 frames.
+    let vmm_before = crate::vmm::stats();
+    let (img_base, _) = kernel_image_bounds();
+    let mut overlap_elf = good;
+    let bad_va = (img_base as u64).max(USER_MIN_VA);
+    overlap_elf[24..32].copy_from_slice(&bad_va.to_le_bytes());
+    overlap_elf[80..88].copy_from_slice(&bad_va.to_le_bytes());
+    assert!(load_elf(&overlap_elf, &[b"test"], &[]).err() == Some("kernel overlap"));
+    assert_eq!(crate::vmm::stats(), vmm_before);
 
     log("ELF_OK\n");
 }

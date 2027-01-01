@@ -70,6 +70,32 @@ for name in ['calc', 'words', 'writer'] + (['probe'] if 'isolation' in sys.argv 
 assert (out / 'calc.exe').stat().st_size <= 3072, 'calc.exe exceeds 3072 bytes'
 assert (out / 'words.exe').stat().st_size <= 3072, 'words.exe exceeds 3072 bytes'
 
+if 'isolation' in sys.argv:
+    elf_env = os.environ.copy()
+    elf_env['RUSTC_BOOTSTRAP'] = '1'
+    elf_obj = out / 'elf_probe.o'
+    sp.run([
+        str(rust / 'bin/rustc.exe'),
+        '--edition', '2021',
+        '--target', 'x86_64-unknown-none',
+        '--emit=obj',
+        '-O',
+        '-C', 'panic=abort',
+        '-C', 'codegen-units=1',
+        '-C', 'relocation-model=static',
+        'apps/elf_probe/main.rs',
+        '-o', str(elf_obj),
+    ], env=elf_env, check=True)
+    sp.run([
+        lld_path,
+        '-flavor', 'gnu',
+        '-T', 'apps/elf_probe/linker.ld',
+        '-z', 'max-page-size=4096',
+        '--no-pie',
+        str(elf_obj),
+        '-o', str(out / 'elf_probe.elf'),
+    ], check=True)
+
 userprobe = 'isolation' in sys.argv
 probe = 'fault' in sys.argv
 efi = out / ('FAULT.EFI' if probe else 'USERTEST.EFI' if userprobe else 'BOOTX64.EFI')

@@ -69,8 +69,12 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     let mut io = input::Input::new(w as i32, h as i32);
     task::setup(guard + 4096, 65536);
     sched::init(&mut screen.pool);
-    vmm::init(&mut screen.pool);
+    vmm::init(&mut screen.pool, screen.ram);
     alloc::init(&mut screen.pool, screen.ram);
+    elf::register_kernel_range(guard, 82 * 4096);
+    if screen.trampoline != 0 {
+        elf::register_kernel_range(screen.trampoline, 4096);
+    }
     process::init(&mut screen.pool);
     #[cfg(user_probe)]
     {
@@ -109,6 +113,14 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     net::test();
     smp::start(screen.trampoline);
     net::submit();
+    #[cfg(user_probe)]
+    if !smp::online() {
+        while net::DONE.load(core::sync::atomic::Ordering::Acquire)
+            < net::REQUEST.load(core::sync::atomic::Ordering::Acquire)
+        {
+            idle();
+        }
+    }
     let canvas_pages = (w * h * 4).div_ceil(4096);
     let canvas_ptr = screen.pool.alloc(canvas_pages).unwrap() as *mut u32;
     let pixels = core::slice::from_raw_parts_mut(canvas_ptr, w * h);
