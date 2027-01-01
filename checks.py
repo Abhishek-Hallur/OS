@@ -61,12 +61,21 @@ def regression(send,wait):
         x, y = wx + 24, wy + 100
         for ch in expected:
             off=(ord(ch)-32)*1153
+            adv=atlas[off]
+            hits, total = 0, 0
+            peak = 255 if name=='writer' else 0
             for j in range(20):
-                for k in range(1,atlas[off]):
-                    mask=atlas[off+1+j*32+k]
+                for k in range(1, adv):
                     luma=img.getpixel((x+k,y+j))
-                    if mask>220:assert luma<100 if name=='writer' else luma>180,(name,x,y,W,H)
-            x+=atlas[off]
+                    peak = min(peak, luma) if name=='writer' else max(peak, luma)
+                    if atlas[off+1+j*32+k]>180:
+                        total += 1
+                        nb=[img.getpixel((x+k+dk,y+j+dj)) for dj in (-1,0,1) for dk in (-2,-1,0,1)]
+                        if (min(nb)<145) if name=='writer' else (max(nb)>125):
+                            hits += 1
+            assert total > 0 and hits * 10 >= total * 9, (name, ch, hits, total, x, y, W, H)
+            assert (peak < 100) if name=='writer' else (peak > 180), (name, ch, peak, x, y, W, H)
+            x+=adv
     ink('writer', 1)
     ink('shell', 2)
     ink('calc', 2, '42')

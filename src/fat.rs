@@ -1,62 +1,183 @@
-//! Read-only FAT12 root import. One sector per cluster, ASCII 8.3 text only.
+//! FAT12/16/32 filesystem access backed by `fatfs` (`starry-fatfs` `no_std` + `alloc`).
 use crate::fs::{Text, Volume};
-fn le16(d: &[u8], p: usize) -> Option<usize> {
-    Some(u16::from_le_bytes(d.get(p..p + 2)?.try_into().ok()?) as usize)
+use fatfs::{FileSystem, FsOptions, IoBase, Read, Seek, SeekFrom, Write};
+
+struct SliceReader<'a> {
+    data: &'a [u8],
+    pos: usize,
 }
-pub fn import(d: &[u8], v: &mut Volume) -> Option<()> {
-    if d.get(510..512)? != [85, 170]
-        || le16(d, 11)? != 512
-        || d[13] != 1
-        || le16(d, 19)? * 512 != d.len()
-    {
+
+impl<'a> SliceReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+}
+
+impl IoBase for SliceReader<'_> {
+    type Error = ();
+}
+
+impl Read for SliceReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        let avail = self.data.len().saturating_sub(self.pos);
+        let n = avail.min(buf.len());
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl Write for SliceReader<'_> {
+    fn write(&mut self, _buf: &[u8]) -> Result<usize, Self::Error> {
+        Err(())
+    }
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl Seek for SliceReader<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> Result<u64, Self::Error> {
+        let next = match pos {
+            SeekFrom::Start(n) => n as i64,
+            SeekFrom::End(n) => self.data.len() as i64 + n,
+            SeekFrom::Current(n) => self.pos as i64 + n,
+        };
+        if next < 0 || next as usize > self.data.len() {
+            return Err(());
+        }
+        self.pos = next as usize;
+        Ok(self.pos as u64)
+    }
+}
+
+fn title_case_83(raw: &str) -> Option<Text<24>> {
+    if raw.is_empty() || raw.len() > 24 {
         return None;
     }
-    let fat = 512 * le16(d, 14)?;
-    let size = 512 * le16(d, 22)?;
-    let table = d.get(fat..fat + size)?;
-    let root = fat + size * d[16] as usize;
-    let stop = root + le16(d, 17)? * 32;
-    let data = (stop + 511) & !511;
-    for e in d.get(root..stop)?.chunks_exact(32) {
-        if e[0] == 0 {
-            break;
-        }
-        if e[0] == 229 || e[11] & 0x18 != 0 {
+    let mut name = Text::<24>::empty();
+    for (i, b) in raw.bytes().enumerate() {
+        name.edit(if i == 0 {
+            b.to_ascii_uppercase()
+        } else {
+            b.to_ascii_lowercase()
+        });
+    }
+    Some(name)
+}
+
+pub fn import(d: &[u8], v: &mut Volume) -> Option<()> {
+    let fs = FileSystem::new(SliceReader::new(d), FsOptions::new()).ok()?;
+    let root = fs.root_dir();
+    for entry in root.iter() {
+        let entry = entry.ok()?;
+        if !entry.is_file() {
             continue;
         }
-        let mut name = Text::<24>::empty();
-        for (i, &b) in e[..11].iter().enumerate() {
-            if b == 32 {
-                continue;
-            }
-            if i == 8 {
-                name.edit(b'.')
-            }
-            name.edit(if i == 0 { b } else { b.to_ascii_lowercase() })
-        }
-        let len = u32::from_le_bytes(e[28..32].try_into().ok()?) as usize;
+        let fname = entry.file_name();
+        let name = title_case_83(&fname)?;
+        let len = entry.len() as usize;
         if len > 2048 {
             return None;
         }
-        let mut cluster = le16(e, 26)?;
         let mut buf = [0u8; 2048];
-        for part in buf[..len].chunks_mut(512) {
-            if !(2..0xff0).contains(&cluster) {
+        let mut file = entry.to_file();
+        let mut read_total = 0usize;
+        while read_total < len {
+            let n = file.read(&mut buf[read_total..len]).ok()?;
+            if n == 0 {
                 return None;
             }
-            let offset = data + (cluster - 2) * 512;
-            part.copy_from_slice(d.get(offset..offset + part.len())?);
-            let pair = le16(table, cluster * 3 / 2)?;
-            cluster = if cluster & 1 == 0 {
-                pair & 4095
-            } else {
-                pair >> 4
-            };
-        }
-        if len > 0 && cluster < 0xff8 {
-            return None;
+            read_total += n;
         }
         v.add(name.str(), core::str::from_utf8(&buf[..len]).ok()?)?;
     }
     Some(())
+}
+
+#[cfg(user_probe)]
+struct SliceCursor<'a> {
+    data: &'a mut [u8],
+    pos: usize,
+}
+
+#[cfg(user_probe)]
+impl<'a> SliceCursor<'a> {
+    fn new(data: &'a mut [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+}
+
+#[cfg(user_probe)]
+impl IoBase for SliceCursor<'_> {
+    type Error = ();
+}
+
+#[cfg(user_probe)]
+impl Read for SliceCursor<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        let avail = self.data.len().saturating_sub(self.pos);
+        let n = avail.min(buf.len());
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+#[cfg(user_probe)]
+impl Write for SliceCursor<'_> {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        let avail = self.data.len().saturating_sub(self.pos);
+        let n = avail.min(buf.len());
+        if n == 0 && !buf.is_empty() {
+            return Err(());
+        }
+        self.data[self.pos..self.pos + n].copy_from_slice(&buf[..n]);
+        self.pos += n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[cfg(user_probe)]
+impl Seek for SliceCursor<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> Result<u64, Self::Error> {
+        let next = match pos {
+            SeekFrom::Start(n) => n as i64,
+            SeekFrom::End(n) => self.data.len() as i64 + n,
+            SeekFrom::Current(n) => self.pos as i64 + n,
+        };
+        if next < 0 || next as usize > self.data.len() {
+            return Err(());
+        }
+        self.pos = next as usize;
+        Ok(self.pos as u64)
+    }
+}
+
+#[cfg(user_probe)]
+pub fn tests() {
+    extern crate alloc;
+    let mut disk = alloc::vec![0u8; 128 * 512];
+    {
+        let mut cursor = SliceCursor::new(&mut disk);
+        fatfs::format_volume(&mut cursor, fatfs::FormatVolumeOptions::new()).unwrap();
+    }
+    let fs = FileSystem::new(SliceCursor::new(&mut disk), FsOptions::new()).unwrap();
+    let root = fs.root_dir();
+    root.create_dir("DOCS").unwrap();
+    {
+        let mut f = root.create_file("DOCS/HELLO.TXT").unwrap();
+        f.write_all(b"luma-fatfs").unwrap();
+    }
+    {
+        let mut f = root.open_file("DOCS/HELLO.TXT").unwrap();
+        let mut out = [0u8; 16];
+        let n = f.read(&mut out).unwrap();
+        assert_eq!(&out[..n], b"luma-fatfs");
+    }
+    crate::hal::log("FATFS_OK\n");
 }

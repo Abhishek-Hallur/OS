@@ -1,0 +1,26 @@
+[package]
+name = "luma_apps"
+version = "0.3.0"
+edition = "2021"
+
+[[bin]]
+name = "calc"
+path = "calc.rs"
+
+[[bin]]
+name = "words"
+path = "words.rs"
+
+[[bin]]
+name = "writer"
+path = "writer.rs"
+
+[[bin]]
+name = "probe"
+path = "probe.rs"
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = "fat"
+codegen-units = 1

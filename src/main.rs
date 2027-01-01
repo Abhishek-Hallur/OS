@@ -1,7 +1,9 @@
 #![no_std]
 #![no_main]
+mod alloc;
 mod block;
 mod codec;
+mod crypto;
 mod desk;
 mod display_proto;
 mod elf;
@@ -26,7 +28,16 @@ mod vmm;
 use core::arch::asm;
 use hal::*;
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    #[cfg(user_probe)]
+    {
+        use core::fmt::Write;
+        let mut msg = fs::Text::<160>::empty();
+        let _ = write!(msg, "PANIC {}", _info);
+        log(msg.str());
+        log("\n");
+    }
+    #[cfg(not(user_probe))]
     log("PANIC\n");
     loop {
         unsafe { asm!("cli; hlt") }
@@ -59,6 +70,7 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
     task::setup(guard + 4096, 65536);
     sched::init(&mut screen.pool);
     vmm::init(&mut screen.pool);
+    alloc::init(&mut screen.pool, screen.ram);
     process::init(&mut screen.pool);
     #[cfg(user_probe)]
     {
@@ -71,6 +83,10 @@ unsafe extern "C" fn desktop(state: *mut Screen, guard: usize) -> ! {
         elf::tests();
         linux::tests();
         display_proto::tests();
+        gfx::tests();
+        fat::tests();
+        crypto::tests();
+        net::smoltcp_tests();
         process::probe();
         assert!(process::run(0, "(12+4)*3").str() == "48");
         assert!(process::run(0, "8/0").str().starts_with("Invalid"));

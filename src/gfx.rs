@@ -1,22 +1,121 @@
+//! Graphics compositor, `fontdue` TTF rasterizer with bounded glyph cache,
+//! and `tiny-skia` anti-aliased vector rendering.
+extern crate alloc;
+
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
+use fontdue::{Font, FontSettings};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+
 use crate::hal::Screen;
 
 const WALL: &[u8] = include_bytes!("../out/dusk");
-const FONT: &[u8] = include_bytes!("../out/font");
-const FONT_125: &[u8] = include_bytes!("../out/font-125");
-const FONT_150: &[u8] = include_bytes!("../out/font-150");
-const FONT_200: &[u8] = include_bytes!("../out/font-200");
+const MANROPE_TTF: &[u8] = include_bytes!("../assets/Manrope.ttf");
 const ICON: &[u8] = include_bytes!("../out/glyph");
 const ICON_125: &[u8] = include_bytes!("../out/glyph-125");
 const ICON_150: &[u8] = include_bytes!("../out/glyph-150");
 const ICON_200: &[u8] = include_bytes!("../out/glyph-200");
 
-fn font_atlas(scale_pct: usize) -> (&'static [u8], usize, usize) {
+const SCALE_SIZES: [[u16; 3]; 4] = [
+    [14, 17, 23], // 100%
+    [18, 21, 29], // 125%
+    [21, 26, 35], // 150%
+    [28, 34, 46], // 200%
+];
+
+#[inline]
+fn scale_bucket(scale_pct: usize) -> usize {
     match scale_pct {
-        0..=112 => (FONT, 32, 36),
-        113..=137 => (FONT_125, 32, 38),
-        138..=174 => (FONT_150, 36, 44),
-        _ => (FONT_200, 48, 56),
+        0..=112 => 0,
+        113..=137 => 1,
+        138..=174 => 2,
+        _ => 3,
     }
+}
+
+#[derive(Clone)]
+struct CachedGlyph {
+    x_off: i32,
+    y_off: i32,
+    width: usize,
+    height: usize,
+    advance: i32,
+    bitmap: Vec<u8>,
+}
+
+struct FontCache {
+    font: Font,
+    // 4 scale buckets * 3 size levels * 95 printable ASCII glyphs (32..=126)
+    slots: Vec<Option<CachedGlyph>>,
+}
+
+static FONT_LOCK: AtomicBool = AtomicBool::new(false);
+static mut FONT_CACHE: Option<FontCache> = None;
+
+struct FontGuard;
+impl FontGuard {
+    fn acquire() -> Self {
+        while FONT_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+impl Drop for FontGuard {
+    fn drop(&mut self) {
+        FONT_LOCK.store(false, Ordering::Release);
+    }
+}
+
+fn with_glyph<R>(scale_pct: usize, z: usize, b: u8, f: impl FnOnce(&CachedGlyph) -> R) -> R {
+    let bucket = scale_bucket(scale_pct);
+    let z = z.min(2);
+    let ch_idx = (b.clamp(32, 126) - 32) as usize;
+    let slot = (bucket * 3 + z) * 95 + ch_idx;
+
+    let _guard = FontGuard::acquire();
+    let cache = unsafe {
+        let ptr = &raw mut FONT_CACHE;
+        if (*ptr).is_none() {
+            let font = Font::from_bytes(MANROPE_TTF, FontSettings::default())
+                .expect("invalid embedded Manrope.ttf");
+            let mut slots = Vec::with_capacity(4 * 3 * 95);
+            slots.resize_with(4 * 3 * 95, || None);
+            *ptr = Some(FontCache { font, slots });
+        }
+        (*ptr).as_mut().unwrap()
+    };
+
+    if cache.slots[slot].is_none() {
+        let px = SCALE_SIZES[bucket][z] as i32;
+        let ch = (ch_idx as u8 + 32) as char;
+        let (metrics, mut bitmap) = cache.font.rasterize(ch, px as f32);
+        if px <= 24 {
+            for a in bitmap.iter_mut() {
+                if *a > 0 && *a < 255 {
+                    let v = libm::powf(*a as f32 / 255.0, 0.55) * 255.0;
+                    *a = (v + 0.5).min(255.0) as u8;
+                }
+            }
+        }
+        let baseline = px + 1;
+        let x_off = 1 + metrics.xmin;
+        let y_off = baseline - metrics.ymin - metrics.height as i32;
+        let advance = (libm::roundf(metrics.advance_width) as i32).max(1);
+        cache.slots[slot] = Some(CachedGlyph {
+            x_off,
+            y_off,
+            width: metrics.width,
+            height: metrics.height,
+            advance,
+            bitmap,
+        });
+    }
+
+    f(cache.slots[slot].as_ref().unwrap())
 }
 
 fn icon_atlas(scale_pct: usize) -> (&'static [u8], usize) {
@@ -145,6 +244,35 @@ fn apply_theme(c: u32, theme: usize) -> u32 {
     }
 }
 
+fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let mut pb = PathBuilder::new();
+    if r <= 0.0 {
+        pb.push_rect(tiny_skia::Rect::from_xywh(x, y, w, h)?);
+        return pb.finish();
+    }
+    // Cubic Bezier quarter-circle approximation constant
+    let k = r * 0.55228475;
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(
+        x + w,
+        y + h - r + k,
+        x + w - r + k,
+        y + h,
+        x + w - r,
+        y + h,
+    );
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
 impl Canvas {
     pub fn new(pixels: &'static mut [u32], w: usize, h: usize) -> Self {
         Self {
@@ -155,7 +283,49 @@ impl Canvas {
         }
     }
 
-    /// Cover-fit bilinear wallpaper scaling supporting 640x360 (and legacy 512x384 fallback)
+    fn blit_pixmap_premul(&mut self, x: i32, y: i32, pm: &Pixmap) {
+        let pw = pm.width() as usize;
+        let ph = pm.height() as usize;
+        let data = pm.data();
+        let cw = self.w as i32;
+        let ch = self.h as i32;
+        for row in 0..ph {
+            let dy = y + row as i32;
+            if dy < 0 || dy >= ch {
+                continue;
+            }
+            let dst_off = dy as usize * self.w;
+            for col in 0..pw {
+                let dx = x + col as i32;
+                if dx < 0 || dx >= cw {
+                    continue;
+                }
+                let s = (row * pw + col) * 4;
+                let sr = data[s] as u32;
+                let sg = data[s + 1] as u32;
+                let sb = data[s + 2] as u32;
+                let sa = data[s + 3] as u32;
+                if sa == 0 {
+                    continue;
+                }
+                let p = &mut self.pixels[dst_off + dx as usize];
+                if sa == 255 {
+                    *p = (sr << 16) | (sg << 8) | sb;
+                } else {
+                    let inv = 255 - sa;
+                    let dr = (*p >> 16) & 255;
+                    let dg = (*p >> 8) & 255;
+                    let db = *p & 255;
+                    let rr = (sr + ((dr * inv) >> 8)).min(255);
+                    let rg = (sg + ((dg * inv) >> 8)).min(255);
+                    let rb = (sb + ((db * inv) >> 8)).min(255);
+                    *p = (rr << 16) | (rg << 8) | rb;
+                }
+            }
+        }
+    }
+
+    /// Cover-fit bilinear wallpaper scaling supporting 1280x720 (and legacy 512x384 fallback)
     /// across any aspect ratio with zero stretching, distortion, or black borders.
     /// Themes: 0 = Midnight Dusk, 1 = Deep Obsidian Dark, 2 = Aurora Teal/Slate.
     pub fn wall(&mut self, theme: usize) {
@@ -178,7 +348,6 @@ impl Canvas {
         let max_sx = sw - 1;
         let max_sy = sh - 1;
 
-        // 16.16 fixed-point uniform scale (cover-fit: smallest scale that fills destination)
         let step: u64 = if (dw as u64) * (sh as u64) >= (dh as u64) * (sw as u64) {
             ((sw as u64) << 16) / (dw as u64)
         } else {
@@ -196,7 +365,6 @@ impl Canvas {
 
             let mut sx = x0;
             if fy == 0 {
-                // Fast path: exact source row hit (no vertical blend)
                 for p in dst.iter_mut() {
                     let sx0 = ((sx >> 16) as usize).min(max_sx);
                     let fx = ((sx & 0xffff) >> 8) as u32;
@@ -277,7 +445,6 @@ impl Canvas {
                     }
                 }
             } else {
-                // Left corner region
                 for u in x_start..left_end {
                     let cov = aa_cov(u, v, x, y, w, h, r);
                     if cov != 0 {
@@ -288,7 +455,6 @@ impl Canvas {
                         }
                     }
                 }
-                // Middle straight span between corners
                 if left_end < right_start {
                     let row =
                         &mut self.pixels[row_off + left_end as usize..row_off + right_start as usize];
@@ -300,7 +466,6 @@ impl Canvas {
                         }
                     }
                 }
-                // Right corner region
                 for u in right_start..x_end {
                     let cov = aa_cov(u, v, x, y, w, h, r);
                     if cov != 0 {
@@ -315,7 +480,6 @@ impl Canvas {
         }
     }
 
-    /// Rounded rectangle with crisp 1px anti-aliased border (for window frames, cards, dock pills).
     #[allow(clippy::too_many_arguments)]
     pub fn border_rect(
         &mut self,
@@ -355,7 +519,6 @@ impl Canvas {
         for v in y_start..y_end {
             let row_off = (v as usize) * self.w;
             if v >= mid_y0 && v < mid_y1 {
-                // Fast vertical straight segment: 1px left stroke, interior fill, 1px right stroke
                 if stroke_a != 0 && x >= 0 && x < cw {
                     let p = &mut self.pixels[row_off + x as usize];
                     *p = if stroke_a == 256 {
@@ -388,7 +551,6 @@ impl Canvas {
                     };
                 }
             } else {
-                // Left corner region
                 for u in x_start..left_end {
                     let out_cov = aa_cov(u, v, x, y, w, h, r);
                     if out_cov == 0 {
@@ -414,7 +576,6 @@ impl Canvas {
                         }
                     }
                 }
-                // Horizontal straight segment between corners
                 if left_end < right_start {
                     let is_edge = v == y || v == y + h - 1;
                     let col = if is_edge { stroke } else { fill };
@@ -431,7 +592,6 @@ impl Canvas {
                         }
                     }
                 }
-                // Right corner region
                 for u in right_start..x_end {
                     let out_cov = aa_cov(u, v, x, y, w, h, r);
                     if out_cov == 0 {
@@ -562,7 +722,6 @@ impl Canvas {
         }
     }
 
-    /// Soft multi-layer drop shadow that skips the opaque interior for speed.
     pub fn shadow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32) {
         for (pad, dy, dr, alpha) in [
             (16, 10, 12, 12u32),
@@ -588,6 +747,9 @@ impl Canvas {
     fn mask_sized(&mut self, x: i32, y: i32, mw: usize, c: u32, data: &[u8]) {
         let cw = self.w as i32;
         let ch = self.h as i32;
+        if mw == 0 {
+            return;
+        }
         for (j, row) in data.chunks_exact(mw).enumerate() {
             let v = y + j as i32;
             if v < 0 || v >= ch {
@@ -604,43 +766,70 @@ impl Canvas {
         }
     }
 
+    /// Render app icon using `tiny-skia` anti-aliased rounded vector backdrop + glyph mask.
     pub fn icon_scaled(&mut self, x: i32, y: i32, i: usize, size: i32) {
         let idx = i % ACC.len();
         let (atlas, isz) = icon_atlas(self.scale_pct);
         let sz = size.max(isz as i32);
-        let r = (sz * 12 / 46).max(4);
-        self.border_rect(x, y, sz, sz, r, ACC[idx], 256, WHITE, 46);
-        self.rect(x + 1, y + 1, sz - 2, (sz - 2) / 2, (r - 2).max(2), WHITE, 24);
+        let r = (sz * 12 / 46).max(4) as f32;
+        if let Some(mut pm) = Pixmap::new(sz as u32, sz as u32) {
+            let acc = ACC[idx];
+            let mut paint = Paint::default();
+            paint.anti_alias = true;
+            paint.set_color(Color::from_rgba8(
+                ((acc >> 16) & 255) as u8,
+                ((acc >> 8) & 255) as u8,
+                (acc & 255) as u8,
+                255,
+            ));
+            if let Some(path) = rounded_rect_path(0.0, 0.0, sz as f32, sz as f32, r) {
+                pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            let mut sheen = Paint::default();
+            sheen.anti_alias = true;
+            sheen.set_color(Color::from_rgba8(255, 255, 255, 24));
+            if let Some(path) = rounded_rect_path(
+                1.0,
+                1.0,
+                (sz - 2) as f32,
+                ((sz - 2) / 2) as f32,
+                (r - 2.0).max(2.0),
+            ) {
+                pm.fill_path(&path, &sheen, FillRule::Winding, Transform::identity(), None);
+            }
+            self.blit_pixmap_premul(x, y, &pm);
+            self.border_rect(x, y, sz, sz, r as i32, acc, 0, WHITE, 46);
+        } else {
+            self.border_rect(x, y, sz, sz, r as i32, ACC[idx], 256, WHITE, 46);
+            self.rect(x + 1, y + 1, sz - 2, (sz - 2) / 2, (r as i32 - 2).max(2), WHITE, 24);
+        }
         let pad = (sz - isz as i32) / 2;
         let bytes = isz * isz;
         self.mask_sized(x + pad, y + pad, isz, WHITE, &atlas[idx * bytes..][..bytes]);
     }
 
     pub fn text(&mut self, mut x: i32, y: i32, s: &str, z: usize, c: u32) -> i32 {
-        let z = z.min(2);
-        let (atlas, cw, ch) = font_atlas(self.scale_pct);
-        let stride = 1 + cw * ch;
+        let scale_pct = self.scale_pct;
         for b in s.bytes() {
-            let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * stride;
-            self.mask_sized(x, y, cw, c, &atlas[k + 1..k + stride]);
-            x += atlas[k] as i32;
+            let adv = with_glyph(scale_pct, z, b, |g| {
+                if g.width > 0 && g.height > 0 {
+                    self.mask_sized(x + g.x_off, y + g.y_off, g.width, c, &g.bitmap);
+                }
+                g.advance
+            });
+            x += adv;
         }
         x
     }
 
     pub fn text_width_scaled(s: &str, z: usize, scale_pct: usize) -> i32 {
-        let z = z.min(2);
-        let (atlas, cw, ch) = font_atlas(scale_pct);
-        let stride = 1 + cw * ch;
         let mut w = 0i32;
         for b in s.bytes() {
-            let k = (95 * z + (b.clamp(32, 126) - 32) as usize) * stride;
-            w += atlas[k] as i32;
+            w += with_glyph(scale_pct, z, b, |g| g.advance);
         }
         w
     }
 
-    /// Frosted glass surface with subtle vertical specular sheen and crisp 1px AA bevel border.
     #[allow(clippy::too_many_arguments)]
     pub fn glass(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, tint: u32, alpha: u32) {
         let alpha = alpha.min(256);
@@ -802,7 +991,6 @@ impl Canvas {
         self.show_clamped(s, x, y, w, h)
     }
 
-    /// Bounds-safe dirty-rectangle blit handling negative origins, overflow, and empty rects.
     pub fn show_clamped(&self, s: &mut Screen, x: i32, y: i32, w: i32, h: i32) {
         if w <= 0 || h <= 0 {
             return;
@@ -862,4 +1050,28 @@ pub fn pointer(s: &mut Screen, x: i32, y: i32, large: bool) {
             }
         }
     }
+}
+
+#[cfg(user_probe)]
+pub fn tests() {
+    for ch in [b'A', b'0', b'h', b'i'] {
+        with_glyph(100, 0, ch, |g| {
+            assert!(g.width > 0 && g.height > 0 && g.advance > 0);
+            assert!(g.bitmap.iter().any(|&a| a > 128));
+        });
+    }
+    assert!(Canvas::text_width_scaled("Luma", 1, 100) > 0);
+
+    let mut pm = Pixmap::new(32, 32).unwrap();
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    paint.set_color(Color::from_rgba8(0x4b, 0x7e, 0xc9, 255));
+    let path = rounded_rect_path(2.0, 2.0, 28.0, 28.0, 8.0).unwrap();
+    pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    let center = pm.pixel(16, 16).unwrap();
+    assert!(center.alpha() == 255 && center.blue() == 0xc9);
+    let corner = pm.pixel(0, 0).unwrap();
+    assert_eq!(corner.alpha(), 0);
+
+    crate::hal::log("GFX_CRATES_OK\n");
 }

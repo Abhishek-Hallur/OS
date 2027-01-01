@@ -1,0 +1,41 @@
+[package]
+name = "luma_kernel"
+version = "0.3.0"
+edition = "2021"
+
+[[bin]]
+name = "luma_kernel"
+path = "src/main.rs"
+
+[features]
+default = []
+user_probe = []
+fault_probe = []
+
+[dependencies]
+linked_list_allocator = { version = "0.10", default-features = false }
+fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] }
+libm = "0.2"
+tiny-skia = { version = "0.11", default-features = false, features = ["no-std-float"] }
+fatfs = { package = "starry-fatfs", version = "0.4.1-preview.2", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["zeroize"] }
+x25519-dalek = { version = "2.0", default-features = false, features = ["static_secrets", "zeroize"] }
+rustls = { version = "0.23", default-features = false, features = ["tls12", "custom-provider", "hashbrown"] }
+rustls-pki-types = { version = "1", default-features = false, features = ["alloc"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["alloc"] }
+smoltcp = { version = "0.12", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-icmp", "socket-udp", "socket-tcp"] }
+zeroize = { version = "1", default-features = false }
+subtle = { version = "2", default-features = false }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(user_probe)', 'cfg(fault_probe)'] }
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = "fat"
+codegen-units = 1
