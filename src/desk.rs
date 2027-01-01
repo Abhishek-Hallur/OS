@@ -137,6 +137,9 @@ impl Desk {
         if s.vol.enabled[0] {
             s.windows[0].desk = 0;
         }
+        if s.effective_scale() != 100 {
+            s.apply_scale();
+        }
         s.output.set("Luma shell   /   Type help for commands.");
         s.notice
             .set(fmt(format_args!("Session started   /   {}", s.store.status())).str());
@@ -192,7 +195,8 @@ impl Desk {
         let sc = self.effective_scale() as i32;
         let max_step = ((self.w - 40) / 11).max(36);
         let step = ((DOCK_STEP * sc + 50) / 100).min(max_step);
-        let pad = ((DOCK_PAD * sc + 50) / 100).min((self.w - step * 11) / 2).max(6);
+        // Leave at least four physical pixels on both sides on narrow displays.
+        let pad = ((DOCK_PAD * sc + 50) / 100).min((self.w - 8 - step * 11) / 2).max(6);
         let icon = ((46 * sc + 50) / 100).min(step - 6).max(24);
         let h = icon + (pad * 2).max(16);
         (step, pad, icon, h)
@@ -216,27 +220,28 @@ impl Desk {
         self.modes[..n].copy_from_slice(&modes[..n]);
         self.mode_count = n;
     }
-    pub fn apply_scale(&mut self) {
+    fn scaled_bounds(&self) -> (i32, i32, i32, i32) {
         let sc = self.effective_scale() as i32;
         let (_, dy, _, _) = self.dock_rect();
         let bar = self.sc(BAR_H).min(76);
         let max_w = (self.w - 24).max(480);
-        let max_h = (dy - bar - 24).max(320);
+        let max_h = (dy - bar - 20).max(TITLE_H);
         let base_w = (self.w * 60 / 100).clamp(624, 920);
         let base_h = (self.h - 178).clamp(420, 560);
         let nw = (base_w * sc / 100).clamp(520, max_w);
-        let nh = (base_h * sc / 100).clamp(360, max_h);
+        let nh = (base_h * sc / 100).min(max_h);
+        (((self.w - nw) / 2).max(12), bar + ((dy - bar - nh) / 2).max(6), nw, nh)
+    }
+    pub fn apply_scale(&mut self) {
+        let normal = self.scaled_bounds();
         let maximized = self.maximized_bounds();
         for w in &mut self.windows {
             if w.maximized {
                 // Keep the titlebar reachable if scale changes while maximized.
                 (w.x, w.y, w.w, w.h) = maximized;
-                w.saved.1 = w.saved.1.clamp(bar + 2, (dy - TITLE_H - 12).max(bar + 2));
+                w.saved = normal;
             } else {
-                w.w = nw;
-                w.h = nh;
-                w.x = ((self.w - w.w) / 2).max(12);
-                w.y = (bar + ((dy - bar - w.h) / 2).max(12)).min(dy - w.h - 10).max(bar + 6);
+                (w.x, w.y, w.w, w.h) = normal;
             }
         }
     }
@@ -307,6 +312,7 @@ impl Desk {
         let default_w = self.default_win_w();
         let win_h = self.win_h();
         let area_h = (self.h - BAR_H - DOCK_H - DOCK_MARGIN - win_h).max(24);
+        let scaled = (self.effective_scale() != 100).then(|| self.scaled_bounds());
         let w = &mut self.windows[i];
         if w.desk == 2 && !w.minimized {
             w.w = default_w;
@@ -317,6 +323,9 @@ impl Desk {
             w.x = (base_x + (i as i32 * 43) % 181).clamp(12, spread_x + 28);
             let spread_y = (area_h - 12).max(1);
             w.y = (BAR_H + 14 + (i as i32 * 23) % spread_y).clamp(BAR_H + 10, BAR_H + area_h);
+            if let Some(bounds) = scaled {
+                (w.x, w.y, w.w, w.h) = bounds;
+            }
             w.saved = (w.x, w.y, w.w, w.h);
             self.anim = if self.vol.reduced { 0 } else { ticks() + 8 }
         }

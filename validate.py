@@ -6,9 +6,16 @@ os.chdir(Path(__file__).resolve().parent)
 report=Path('reports')
 def run(cmd,timeout=65):
     print(cmd, flush=True)
-    r=sp.run([sys.executable,'-B',*cmd.split()],timeout=timeout,capture_output=True,text=True)
+    try:
+        r=sp.run([sys.executable,'-B',*cmd.split()],timeout=timeout,capture_output=True,text=True)
+    except sp.TimeoutExpired:
+        if os.getenv('GITHUB_ACTIONS'):
+            print(f'::error::{cmd} exceeded {timeout}s')
+        raise
     if r.returncode:
         print(r.stdout,r.stderr)
+        if os.getenv('GITHUB_ACTIONS'):
+            print(f'::error::{cmd} exited with {r.returncode}')
         raise SystemExit(r.returncode)
     return r.stdout
 def check(name,flags):

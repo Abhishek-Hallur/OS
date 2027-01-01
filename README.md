@@ -10,7 +10,7 @@ Luma is an original freestanding kernel and native desktop. The release image bo
 
 ## Start
 
-Use PowerShell in the project directory. Extract the [unsigned ISO archive](releases/Luma-0.3-iso.zip) into `out` or build from source below. Compare `Get-FileHash out/Luma-0.3.iso` to the [validated digest](reports/validated.sha256). With Python and QEMU available, run
+Use PowerShell in the project directory. For a tested development build, check [Luma VM checks](https://github.com/Abhishek-Hallur/OS/actions/workflows/guest.yml) for a successful run with an attached ISO. Download that run's artifact and extract it into `out`. The [archived 0.3 ISO](releases/Luma-0.3-iso.zip) is an older unsigned build. Each archive has its own digest. Compare `Get-FileHash out/Luma-0.3.iso` with `Get-Content out/validated.sha256` from the same archive. With Python and QEMU available, run
 
 ```powershell
 python -B vm.py run
@@ -22,7 +22,7 @@ The launcher uses one vCPU, software emulation, below-normal priority and 192 Mi
 
 ## Controls
 
-Ctrl+G opens the system menu, Ctrl+K opens quick controls and Ctrl+O shows both desktops. The dock shows keyboard shortcuts on hover. F11 switches between two desks, F12 finds apps and documents, Tab cycles windows and Escape closes. Drag title bars. Window controls close, snap left and snap right. Ctrl+L, Ctrl+R and Ctrl+U snap left, snap right and center. Apps have one window each. Reopening one moves it to the active desk. The menu bar timer shows guest uptime.
+Ctrl+G opens the system menu, Ctrl+K opens quick controls and Ctrl+O shows both desktops. The dock shows keyboard shortcuts on hover. F11 switches between two desks, F12 finds apps and documents, Tab cycles windows and Escape closes. Drag title bars. Window controls close, minimize and maximize or restore. Ctrl+L, Ctrl+R and Ctrl+U snap left, snap right and center. Apps have one window each. Reopening one moves it to the active desk. The menu bar timer shows guest uptime.
 
 | Key | Component | Supported operations |
 |---|---|---|

@@ -53,13 +53,34 @@ jobs:
           python -B verify.py
       - name: Test kernel, isolation, storage, desktop, SMP and benchmarks
         id: acceptance
-        run: python -B validate.py
+        run: |
+          python -B validate.py
+          if ($LASTEXITCODE -ne 0) { throw 'VM acceptance failed' }
+          Get-Content reports/validated.sha256 >> $env:GITHUB_STEP_SUMMARY
+          Get-Content reports/final.csv >> $env:GITHUB_STEP_SUMMARY
+          Get-Content reports/idle.json >> $env:GITHUB_STEP_SUMMARY
       - name: Verify display changes and pointer input
         if: always() && !cancelled() && steps.acceptance.outcome != 'skipped'
         run: |
           $failed = @()
           foreach ($case in 'scale_test.py','click_suite.py','nvram_test.py','matrix_test.py','res_1366_block_test.py') {
-            python -B $case
-            if ($LASTEXITCODE -ne 0) { $failed += $case }
+            python -B $case | Tee-Object -FilePath "out/$case.txt"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output "::error::$case failed"
+              $failed += $case
+            }
           }
           if ($failed.Count) { throw "Failed checks $failed" }
+          $digest = (Get-FileHash out/Luma-0.3.iso).Hash.ToLowerInvariant()
+          if ((Get-Content reports/validated.sha256) -ne "$digest  Luma-0.3.iso") { throw 'Final ISO changed since validation' }
+          New-Item -Type Directory out/verified
+          Copy-Item out/Luma-0.3.iso,reports/validated.sha256,assets/OFL.txt,out/rust-std-*/LICENSE-* out/verified/
+          Copy-Item reports/final.csv,reports/idle.json,out/*.py.txt,reports/desktop.png,reports/settings.png out/verified/
+          Write-Output "::notice::Verified ISO SHA256 $digest"
+      - name: Publish verified VM image and measurements
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Luma-x64-${{ github.sha }}
+          path: out/verified/
+          if-no-files-found: error
+          retention-days: 14

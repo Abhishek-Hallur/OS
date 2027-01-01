@@ -69,12 +69,12 @@ impl Desk {
         let ph = (self.sc(66) + 6 * self.sc(42)).min(self.h - bar_h - 24);
         (12, bar_h + 8, pw, ph)
     }
-    fn header_right_positions(&self) -> (i32, i32, i32) {
-        let (cx, _, _, _) = self.clock_rect();
-        let alerts_x = cx - 72;
-        let ctrl_x = alerts_x - 86;
-        let search_x = ctrl_x - 118;
-        (search_x, ctrl_x, alerts_x)
+    fn header_labels(&self) -> (&'static str, &'static str) {
+        if self.w < self.sc(580) {
+            ("All", "Search")
+        } else {
+            ("Overview", "Search  F12")
+        }
     }
     pub(super) fn panel(&mut self, n: u8) {
         self.panel = if self.panel == n { 0 } else { n };
@@ -107,7 +107,8 @@ impl Desk {
         g.border_rect(lx, pill_y, desk_w, pill_h, 8, WHITE, 16, WHITE, 22);
         g.text(lx + self.sc(12), pill_y + (pill_h - self.sc(18)) / 2, desk_label, 0, WHITE);
         lx += desk_w + self.sc(18);
-        g.text(lx, (bar_h - self.sc(18)) / 2, "Overview", 0, WHITE);
+        let (overview, search_lbl) = self.header_labels();
+        g.text(lx, (bar_h - self.sc(18)) / 2, overview, 0, WHITE);
 
         let (clk_x, _, _, _) = self.clock_rect();
         let mut rx = clk_x - self.sc(16);
@@ -127,7 +128,6 @@ impl Desk {
         }
         g.text(rx, (bar_h - self.sc(18)) / 2, ctrl_lbl, 0, WHITE);
         rx -= self.sc(22);
-        let search_lbl = "Search  F12";
         let search_w = Canvas::text_width_scaled(search_lbl, 0, sc);
         rx -= search_w;
         g.text(rx, (bar_h - self.sc(18)) / 2, search_lbl, 0, 0xdbe5fa);
@@ -140,14 +140,15 @@ impl Desk {
         let desk_label = if self.space == 0 { "Desk 01" } else { "Desk 02" };
         let desk_w = Canvas::text_width_scaled(desk_label, 0, sc) + s(24);
         let desk_end = luma_end + desk_w + s(12);
-        let ov_end = desk_end + Canvas::text_width_scaled("Overview", 0, sc) + s(18);
+        let (overview, search) = self.header_labels();
+        let ov_end = desk_end + Canvas::text_width_scaled(overview, 0, sc) + s(18);
 
         let (clk_x, _, _, _) = self.clock_rect();
         let alerts_w = Canvas::text_width_scaled("Alerts", 0, sc);
         let alerts_x = clk_x - s(16) - alerts_w - s(14);
         let ctrl_w = Canvas::text_width_scaled("Controls", 0, sc);
         let ctrl_x = alerts_x - s(20) - ctrl_w;
-        let search_w = Canvas::text_width_scaled("Search  F12", 0, sc);
+        let search_w = Canvas::text_width_scaled(search, 0, sc);
         let search_x = ctrl_x - s(22) - search_w;
 
         if x >= 4 && x < luma_end {

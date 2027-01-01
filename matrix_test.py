@@ -43,19 +43,20 @@ def check_layout_fit(w, h, sc):
     # Header left width
     lx = sv(18, sc) + sv(24, sc) + tw('Luma', 1, sc) + sv(16, sc)
     desk_w = tw('Desk 01', 0, sc) + sv(24, sc)
-    lx += desk_w + sv(18, sc) + tw('Overview', 0, sc)
+    compact = w < sv(580, sc)
+    lx += desk_w + sv(18, sc) + tw('All' if compact else 'Overview', 0, sc)
     # Header right width
     clk_w = tw('00:00', 0, sc) + 22
     rx = w - clk_w - 10 - sv(16, sc)
     rx -= tw('Alerts', 0, sc) + sv(14, sc) + sv(20, sc)
     rx -= tw('Controls', 0, sc) + sv(22, sc)
-    rx -= tw('Search  F12', 0, sc)
+    rx -= tw('Search' if compact else 'Search  F12', 0, sc)
     if lx + 12 >= rx:
         return False, f'header_overlap({lx}>={rx})'
     # Dock width
     max_step = max(36, (w - 40) // 11)
     step = min(max_step, sv(56, sc))
-    pad = max(6, min((w - step * 11) // 2, sv(14, sc)))
+    pad = max(6, min((w - 8 - step * 11) // 2, sv(14, sc)))
     icon = max(24, min(step - 6, sv(46, sc)))
     dh = icon + max(16, pad * 2)
     dw = 11 * step + pad * 2
@@ -164,6 +165,15 @@ def exercise(p, log, mode, w, h, sc):
             if 'MENU\n' not in txt.partition('Settings\n')[0]:
                 return False, 'menu_fail'
             x, y, width, _ = win_pos(w, h, 3)
+            if sc != 100:
+                step = min(max(36, (w - 40)//11), sv(56, sc))
+                pad = max(6, min((w - 8 - 11*step)//2, sv(14, sc)))
+                dock = min(step - 6, sv(46, sc)) + max(16, pad*2)
+                bar = sv(38, sc)
+                area = h - 14 - dock - bar
+                height = min(min(560, h - 178)*sc//100, area - 20)
+                y = bar + (area - height)//2
+                x, width = 0, w
             appearance = max(96, 62 + sv(30, sc))
             center = appearance + sv(106, sc) + sv(32, sc) - 4 + sv(32, sc)//2
             move_to(p, cur, (x + width//2, y + center))
@@ -181,11 +191,6 @@ def exercise(p, log, mode, w, h, sc):
 
 resolutions = [(1024, 768), (1280, 720), (1280, 800), (1920, 1080)]
 scales = [100, 125, 150, 200]
-known_limits = {
-    (1024, 768, 200): 'header_overlap',
-    (1280, 720, 200): 'dock_overflow',
-    (1280, 800, 200): 'dock_overflow',
-}
 
 print(f'{"Resolution":<12} {"Scale":<6} {"Layout":<26} {"QEMU Click":<12} {"Result"}')
 print('-' * 72)
@@ -196,8 +201,7 @@ for (w, h) in resolutions:
         fits, reason = check_layout_fit(w, h, sc)
         if not fits:
             # A newly broken row is a regression, even if the guest never boots.
-            expected = known_limits.get((w, h, sc))
-            status = 'UNSUPPORTED' if reason.partition('(')[0] == expected else 'FAIL'
+            status = 'FAIL'
             qtxt = 'skipped'
         else:
             qemu_ok, qtxt = boot_and_click(mode, w, h, sc)

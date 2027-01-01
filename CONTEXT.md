@@ -12,6 +12,8 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Team integration after 2cc4069
 
+Commit b2143e8 started the first hosted run. Follow-up changes adapt dock spacing, window bounds and menu labels to small screens at 200% and require all 16 rows to pass. The local font-based layout calculation passed all 16. Verify remote results before changing the audit. Release archive hashes are specific to each build. Use the checksum inside the downloaded archive.
+
 The latest work protects newer LUMA-FS signatures, reports failed display saves, adjusts scaled window placement and tests displayed scale rather than the requested setting. New recovery checks exercise denied writes. Python syntax and whitespace checks passed. See .github/workflows/guest.yml for serial remote Windows builds and headless VM checks. Check the matching Actions run before assuming any runtime test passed. Do not restart heavy laptop workloads. The historical results below do not certify the new revision.
 
 ## Storage review on branch review

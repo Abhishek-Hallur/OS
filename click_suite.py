@@ -193,7 +193,7 @@ dump(p, 'scale-200-v2')
 # The green control's center is 66px right and 24px below the window origin.
 # At 200% the header occupies 76px. Both clicks must reach the window.
 if ok_scale:
-    for action, origin in [('MAXIMIZED', (40, 88)), ('RESTORED', (12, 86))]:
+    for action, origin in [('MAXIMIZED', (40, 86)), ('RESTORED', (12, 86))]:
         n0 = len(log.read_text(errors='ignore'))
         cur = move_to(p, cur, (origin[0] + 66, origin[1] + 24))
         click(p)
