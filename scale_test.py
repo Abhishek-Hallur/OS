@@ -72,9 +72,13 @@ for _ in range(10):
 time.sleep(.4)
 send('screendump out/scale-200.ppm')
 time.sleep(0.3)
-# Verify the 100% control is still reachable at the new scale.
+# The 200% Settings window ends ten pixels above the 92 px taskbar.
+# At maximum scroll, the scale row center is 12 px plus 102 scaled
+# pixels above that edge. Move from (1335, 567) to (597, 762).
+target_y = 1080 - 92 - 10 - 12 - 2 * 102
 for _ in range(6):
-    send('mouse_move -123 20')
+    delta, remainder = divmod(target_y - 567, 6)
+    send(f'mouse_move -123 {delta + int(_ < remainder)}')
     time.sleep(.1)
 before = len(log.read_text())
 send('mouse_button 1')
