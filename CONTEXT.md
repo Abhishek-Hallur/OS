@@ -12,6 +12,18 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Shell continuation after app restart
 
+Low-credit checkpoint. Code through 82dbe83 pushed to review. Local python -B scale_test.py --local passed UI_SCALE 100,200,100 on QEMU. python -B verify.py passed ISO SHA256 9f929228e892c3ca5ca961f866f90f828805bbe4b53f2c4dd6a9f0ea34670e84. Local file_preview_test.py passed sorting, paging, CSV, PSV, Markdown and PBM. No code edits outstanding. Main remains at 347e042 pending hosted validation of 82dbe83. Check newest review run and fix any failures before fast-forwarding main. Runs 11/12 used obsolete scale coordinates. Preserve the saved VirtualBox session.
+
+[Hosted run 13](https://github.com/Abhishek-Hallur/OS/actions/runs/53248378578) was pending at handoff. Confirm success, verify git diff 82dbe83 HEAD only changes CONTEXT.md and confirm remote ancestry before git push origin main. Local ISO is out/Luma-0.3.iso. The scale test now clicks (597,762) at 200%. See out/shell-scale-result.log. Earlier progress notes below are historical.
+
+Low budget at 13%. Hosted run 53246407711 failed scale_test.py after validate.py passed. Investigate the scale check before main. Changes on review preserved.
+
+Run 53246407711 passed the hosted build and full validate.py at 85863c7. Display and pointer checks remain in progress. Run 53247057695 covers the later sorting commit. The saved VM still uses its earlier ISO and must not be reset.
+
+Budget checkpoint at 25% primary remaining. 44f0b35 is pushed on review, local main ahead of origin/main by two source commits. Only this handoff is pending locally. Check GitHub Actions run 53247057695 for the latest build, then normal fast-forward push if green. Current local ISO has passed the file preview and paging test. Hosted tests take several minutes.
+
+Latest review head 44f0b35. [Run 53247057695](https://github.com/Abhishek-Hallur/OS/actions/runs/53247057695) queued behind [shell checks](https://github.com/Abhishek-Hallur/OS/actions/runs/53246407711). Verify both results before updating main. The previous main run passed. No local stress tests or changes to the saved VirtualBox VM.
+
 Files sorting and paging built locally. SHA256 `9f929228e892c3ca5ca961f866f90f828805bbe4b53f2c4dd6a9f0ea34670e84`. python -B file_preview_test.py passed on a disposable QEMU guest. The test sorts by header and keys, opens the correct PBM in Player after reordering, resizes to three rows, wraps to the last file and checks the selection stripe. No change to disk format. Hosted results pending.
 
 85863c7 pushed to review, hosted workflow 53246407711. All 13 pointer checks also passed on the second local build. Next address the Files ordering and inaccessible rows in short windows. Preserve document indices, drag targets and storage format.
