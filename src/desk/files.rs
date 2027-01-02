@@ -1,7 +1,60 @@
 //! Kernel-side validation & state transitions for Files intents.
 use super::*;
+#[path = "../../apps/gui_sdk/file_kind.rs"]
+mod file_kind;
+
+pub(super) struct FilePage {
+    pub slots: [usize; 8],
+    pub number: u8,
+    pub count: u8,
+}
 
 impl Desk {
+    // Sort display indices only. Writer, clipboard and storage hold stable slots.
+    fn file_order(&self) -> ([usize; 8], usize) {
+        let mut order = [8; 8];
+        let mut sizes = [0; 8];
+        let mut len = 0;
+        let column = self.file_sort & 3;
+        for (slot, file) in self.vol.files.iter().enumerate() {
+            if file.name.len == 0 || file.trash != self.trash { continue; }
+            order[len] = slot;
+            len += 1;
+            if column == 3 {
+                sizes[slot] = if file.compressed {
+                    crate::codec::pack(file.data.str().as_bytes(), &mut [0; 2048])
+                } else { file.data.len };
+            }
+        }
+        if column != 0 {
+            order[..len].sort_unstable_by(|&a, &b| {
+                let left = self.vol.files[a].name.str();
+                let right = self.vol.files[b].name.str();
+                let names = left.bytes().map(|c| c.to_ascii_lowercase())
+                    .cmp(right.bytes().map(|c| c.to_ascii_lowercase()));
+                let result = match column {
+                    2 => file_kind::label(left).cmp(file_kind::label(right)).then(names),
+                    3 => sizes[a].cmp(&sizes[b]).then(names),
+                    _ => names,
+                }.then(a.cmp(&b));
+                if self.file_sort & 4 != 0 { result.reverse() } else { result }
+            });
+        }
+        (order, len)
+    }
+
+    pub(super) fn file_page(&self) -> FilePage {
+        let (order, len) = self.file_order();
+        let pos = order[..len].iter().position(|&i| i == self.sel).unwrap_or(0);
+        let space = self.win_height(0) - self.sc(54) - 10 - self.sc(100) - self.sc(32);
+        let rows = (1 + space.max(0) / self.sc(36)).min(8) as usize;
+        let start = pos / rows * rows;
+        let n = rows.min(len - start);
+        let mut slots = [8; 8];
+        slots[..n].copy_from_slice(&order[start..start + n]);
+        FilePage { slots, number: (pos / rows + 1) as u8, count: len.div_ceil(rows) as u8 }
+    }
+
     pub(super) fn apply_file_select(&mut self, sel: usize) {
         if sel < 8 {
             let f = &self.vol.files[sel];
@@ -57,6 +110,24 @@ impl Desk {
             }
             return;
         }
+        if (b'1'..=b'3').contains(&c) {
+            let col = c - b'0';
+            self.file_sort = if self.file_sort == col { col | 4 } else { col };
+            log("FILE_SORT\n");
+            return;
+        }
+        if matches!(c, 142 | 143) {
+            let (order, len) = self.file_order();
+            if len > 0 {
+                let next = match order[..len].iter().position(|&i| i == self.sel) {
+                    Some(pos) if c == 142 => (pos + len - 1) % len,
+                    Some(pos) => (pos + 1) % len,
+                    None => 0,
+                };
+                self.sel = order[next];
+            }
+            return;
+        }
         let f = &mut self.vol.files[self.sel];
         let valid = f.name.len > 0 && f.trash == self.trash;
         if valid && c == b'p' {
@@ -104,15 +175,6 @@ impl Desk {
                     f.trash = false
                 } else {
                     self.open_default(self.sel)
-                }
-            }
-            142 | 143 => {
-                for _ in 0..8 {
-                    self.sel = (self.sel + if c == 142 { 7 } else { 1 }) % 8;
-                    let f = &self.vol.files[self.sel];
-                    if f.name.len > 0 && f.trash == self.trash {
-                        break;
-                    }
                 }
             }
             _ => {}

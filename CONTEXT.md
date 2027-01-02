@@ -12,6 +12,10 @@ Update this file at meaningful milestones, before long operations, immediately o
 
 ## Shell continuation after app restart
 
+Files sorting and paging built locally. SHA256 `9f929228e892c3ca5ca961f866f90f828805bbe4b53f2c4dd6a9f0ea34670e84`. python -B file_preview_test.py passed on a disposable QEMU guest. The test sorts by header and keys, opens the correct PBM in Player after reordering, resizes to three rows, wraps to the last file and checks the selection stripe. No change to disk format. Hosted results pending.
+
+85863c7 pushed to review, hosted workflow 53246407711. All 13 pointer checks also passed on the second local build. Next address the Files ordering and inaccessible rows in short windows. Preserve document indices, drag targets and storage format.
+
 Second local build verified, SHA256 `565243c7a8185333dabd5c84ab36bec9e55e3c8ef7dcdbca62dec3aa9cc20804`. palette_test.py passed default Night, launcher typing into Search, opening Writer and switching themes in QEMU. Captured reports/launcher.png and reports/night-desktop.png. Hosted acceptance pending. The previous checksum belongs to the older Night build.
 
 First local shell build verified with verify.py and 13/13 pointer checks via python -B click_suite.py --local, including right-side caption buttons and active taskbar minimize/restore. Files uses an adaptive command bar and details columns. Still local. Next correct high-DPI icon bounds, add keyboard access to the launcher, rebuild and run hosted acceptance.

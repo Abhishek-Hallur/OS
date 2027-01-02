@@ -138,6 +138,7 @@ pub struct Desk {
     store: crate::storage::Storage,
     vol: Volume,
     sel: usize,
+    file_sort: u8,
     doc: usize,
     cursor: usize,
     dirty_doc: bool,
@@ -210,6 +211,7 @@ impl Desk {
             vol,
             store,
             sel: 0,
+            file_sort: 0,
             doc: 0,
             cursor: 0,
             dirty_doc: false,
@@ -776,6 +778,7 @@ impl Desk {
         let mut pack_scratch = [0u8; 2048];
         for (idx, f) in self.vol.files.iter().enumerate() {
             let dst = &mut out.files[idx];
+            dst.display_row = 0;
             // The shared snapshot buffer is reused across synchronous calls.
             // Clear all fields, including lengths, when this view needs no file.
             let visible = match app_id {
@@ -802,6 +805,20 @@ impl Desk {
             } else {
                 fdl as u16
             };
+        }
+        out.file_sort = 0;
+        out.file_page = 0;
+        out.file_pages = 0;
+        if app_id == 0 {
+            let page = self.file_page();
+            out.file_sort = self.file_sort;
+            out.file_page = page.number;
+            out.file_pages = page.count;
+            for (row, &slot) in page.slots.iter().enumerate() {
+                if slot < out.files.len() {
+                    out.files[slot].display_row = row as u16 + 1;
+                }
+            }
         }
         out.writer_sel_all = u8::from(self.writer_sel_all);
         out.last_damage_pct = self.last_damage_pct;
@@ -1548,18 +1565,11 @@ impl Desk {
                 let foot_top = cur_wh - s(54);
                 let insp_w = (cur_w.w * 34 / 100).clamp(s(216).min(cur_w.w / 2), s(360).min(cur_w.w / 2));
                 let list_right = cur_w.w - insp_w - 28;
-                let list_y0 = s(56) + s(31) + s(13);
+                let list_y0 = s(100);
                 let row_step = s(36);
                 if b >= list_y0 && b < foot_top - 10 && a > 16 && a < list_right {
                     let row = ((b - list_y0) / row_step) as usize;
-                    if let Some((j, _)) = self
-                        .vol
-                        .files
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| f.name.len > 0 && !f.trash)
-                        .nth(row)
-                    {
+                    if let Some(&j) = self.file_page().slots.get(row).filter(|&&i| i < 8) {
                         let was_selected = self.sel == j;
                         if !was_selected {
                             self.apply_file_select(j);

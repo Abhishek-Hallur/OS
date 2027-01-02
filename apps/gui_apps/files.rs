@@ -44,13 +44,13 @@ impl Commands {
     }
 }
 
-fn type_label(name: &str) -> &'static str {
-    if preview::markdown(name) { return "Markdown"; }
-    if preview::separator(name).is_some() { return "Table"; }
-    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
-    if ext.eq_ignore_ascii_case("pbm") { "PBM" }
-    else if ext.eq_ignore_ascii_case("txt") { "Text" }
-    else { "Document" }
+fn header(sort: u8, col: u8) -> &'static str {
+    let labels = match col {
+        1 => ["Name", "Name +", "Name -"],
+        2 => ["Type", "Type +", "Type -"],
+        _ => ["Size", "Size +", "Size -"],
+    };
+    labels[if sort == col { 1 } else if sort == col | 4 { 2 } else { 0 }]
 }
 
 impl GuiApp for FilesApp {
@@ -98,21 +98,22 @@ impl GuiApp for FilesApp {
         let type_x = size_right - s(188);
         let show_type = type_x - name_x >= s(130);
         let header_y = list_y0 - s(21);
-        g.text(name_x, header_y, "Name", 0, sub);
+        g.text(name_x, header_y, header(snap.file_sort, 1), 0, sub);
         if show_type {
-            g.text(type_x, header_y, "Type", 0, sub);
+            g.text(type_x, header_y, header(snap.file_sort, 2), 0, sub);
         }
         if size_right - name_x >= s(100) {
-            g.text(size_right - g.text_width("Size", 0), header_y, "Size", 0, sub);
+            let size = header(snap.file_sort, 3);
+            g.text(size_right - g.text_width(size, 0), header_y, size, 0, sub);
         }
         g.text(w - insp_w - 4, header_y, "Preview", 0, sub);
         g.divider(16, list_y0 - 2, list_w, sub, 50);
         let mut k = 0i32;
         for (j, f) in snap.files.iter().enumerate() {
-            if f.name_len == 0 || f.trash() != want_trash {
+            if f.display_row == 0 || f.name_len == 0 || f.trash() != want_trash {
                 continue;
             }
-            let v = list_y0 + row_step * k;
+            let v = list_y0 + row_step * (i32::from(f.display_row) - 1);
             k += 1;
             if v + row_h > foot_top - 10 {
                 break;
@@ -159,7 +160,7 @@ impl GuiApp for FilesApp {
                 c,
             );
             if show_type {
-                g.text(type_x, v + (row_h - s(18)) / 2, type_label(f.name_str()), 0, sub);
+                g.text(type_x, v + (row_h - s(18)) / 2, sdk::file_kind::label(f.name_str()), 0, sub);
             }
             if show_size {
                 g.text(size_right - bw, v + (row_h - s(18)) / 2, btxt.str(), 0, sub);
@@ -314,7 +315,11 @@ impl GuiApp for FilesApp {
                 snap.store_status_str(),
                 if want_trash { "Trash" } else { "Home" }
             ));
-            let slots = fmt::<32>(format_args!("{} of {} slots used", used_count, snap.files.len()));
+            let slots = if snap.file_pages > 1 {
+                fmt::<32>(format_args!("Page {} / {}    Up or Down", snap.file_page, snap.file_pages))
+            } else {
+                fmt::<32>(format_args!("{} of {} slots used", used_count, snap.files.len()))
+            };
             let left = if layout.inline || !selected { 20 } else if want_trash {
                 layout.new_x + 8
             } else {
@@ -484,15 +489,19 @@ impl GuiApp for FilesApp {
             } else if !want_trash && a >= layout.new_x && a < layout.new_x + layout.new_w {
                 send_intent(ipc_h, sid, INTENT_FILE_KEY, b'n' as u32, 0, &[]);
             }
+        } else if (list_y0 - s(21)..list_y0).contains(&b) && (16..list_right).contains(&a) {
+            let name_x = 32 + s(18).min(s(32) - 6);
+            let right = list_right - 12;
+            let type_x = right - s(188);
+            let column = if right - name_x >= s(100) && a >= right - s(72) {
+                b'3'
+            } else if type_x - name_x >= s(130) && a >= type_x - 6 {
+                b'2'
+            } else { b'1' };
+            send_intent(ipc_h, sid, INTENT_FILE_KEY, column as u32, 0, &[]);
         } else if b >= list_y0 && b < foot_top - 10 && a > 16 && a < list_right {
-            let r = ((b - list_y0) / row_step) as usize;
-            if let Some((j, _)) = snap
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.name_len > 0 && f.trash() == want_trash)
-                .nth(r)
-            {
+            let row = (b - list_y0) / row_step + 1;
+            if let Some(j) = snap.files.iter().position(|f| i32::from(f.display_row) == row) {
                 if snap.sel as usize == j {
                     send_intent(ipc_h, sid, INTENT_FILE_KEY, 13, 0, &[]);
                 } else {

@@ -65,7 +65,7 @@ pub struct SnapFile {
     pub flags: u8,
     pub data_len: u16,
     pub packed_len: u16,
-    pub _pad: u16,
+    pub display_row: u16,
 }
 
 impl SnapFile {
@@ -180,7 +180,9 @@ pub struct GuiSnapshot {
     pub dnd_kind: u8,
     pub dnd_src: u8,
     pub dnd_len: u8,
-    pub _m8_pad: [u8; 3],
+    pub file_sort: u8,
+    pub file_page: u8,
+    pub file_pages: u8,
     pub dnd_data: [u8; 96],
 }
 

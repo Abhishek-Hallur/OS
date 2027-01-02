@@ -2,6 +2,12 @@
 
 This is a restricted development interface. The native process ABI is version 1. It is specific to Luma. There is no promise of binary compatibility with later versions. Applications are compiled for x86-64 using the Rust UEFI toolchain solely to obtain the freestanding Win64 calling convention, COFF and rust-lld. Programs do not invoke firmware, Windows or Linux APIs.
 
+## Bundled desktop clients
+
+The eleven executables in [apps/gui_apps](apps/gui_apps) implement [GuiApp](apps/gui_sdk/mod.rs). Each event gets a fresh process and a bounded snapshot. Persistent state belongs to the kernel between invocations. Clients send intents over the display protocol. The kernel validates the client and intent before updating desktop state.
+
+The Files snapshot keeps the physical file slot as its identity. The former padding field `display_row` is one-based on the visible page and zero for hidden entries. The snapshot also uses three former padding bytes for `file_sort` (column 1–3 and descending flag 4), `file_page` and `file_pages`. These fields do not change the on-disk layout. A Files client must use slot indices when dispatching selection and drag operations.
+
 ## Build a command
 
 The complete small example is [Word Count](apps/words.rs). The [SDK return calls](apps/services.rs) and [ABI helpers](apps/abi.rs) contain all of its runtime dependencies. Use `python -B build.py isolation` and `python -B vm.py isolation` for a separate disposable test ISO. Changes to [the probe](apps/probe.rs) only affect that image. Preserve its existing checks and final OK reply for the harness. Do not launch the generated PE files on the host.

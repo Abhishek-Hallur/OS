@@ -14,6 +14,8 @@ New volumes start in **Night**. Press **Ctrl+K**, choose **1** for Daylight, **2
 
 Create a file with **New file**, enter its name and press Enter. Open it to edit the source, then use F1 to return to Files. The desktop holds eight documents of up to 2,048 bytes each. It accepts printable ASCII and line feeds.
 
+Click **Name**, **Type** or **Size** to sort, or press **1**, **2** or **3** in Files. Repeat to reverse the order. Use the arrow keys to select files across pages. Size reflects packed bytes for compressed files.
+
 | Name | Behavior |
 |---|---|
 | `*.csv`, `*.psv` | Files shows a cropped table for rectangular comma or pipe separated records, with row and column counts. Double quotes escape separators. Use two quotes inside quoted cells for a literal quote. Malformed rows fall back to text. |

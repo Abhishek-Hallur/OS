@@ -89,7 +89,7 @@ pub struct SnapFile {
     pub flags: u8, // bit 0: trash, bit 1: locked, bit 2: compressed
     pub data_len: u16,
     pub packed_len: u16,
-    pub _pad: u16,
+    pub display_row: u16, // one based, zero for off-page or hidden entries
 }
 
 impl SnapFile {
@@ -101,7 +101,7 @@ impl SnapFile {
             flags: 0,
             data_len: 0,
             packed_len: 0,
-            _pad: 0,
+            display_row: 0,
         }
     }
 }
@@ -198,7 +198,9 @@ pub struct GuiSnapshot {
     pub dnd_kind: u8,
     pub dnd_src: u8,
     pub dnd_len: u8,
-    pub _m8_pad: [u8; 3],
+    pub file_sort: u8,
+    pub file_page: u8,
+    pub file_pages: u8,
     pub dnd_data: [u8; 96],
 }
 

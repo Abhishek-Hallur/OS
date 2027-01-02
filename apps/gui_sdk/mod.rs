@@ -8,6 +8,7 @@ pub mod services;
 pub mod gfx;
 pub mod proto;
 pub mod toolbar;
+pub mod file_kind;
 pub mod palette;
 
 use core::mem::size_of;

@@ -50,6 +50,29 @@ def main():
         offset = len(vm.read_log())
         vm.key("ret")
         vm.wait_for("Writer\n", offset=offset, timeout=6)
+        # Name order is b.txt, c.pbm, Controls.txt, d.pbm, e.psv, g.txt,
+        # Welcome.txt. Reordering must preserve selection and physical slots.
+        vm.key("f1")
+        offset = len(vm.read_log())
+        vm.click_at(x + 75, y + 89)
+        vm.wait_for("FILE_SORT\n", offset=offset, timeout=6)
+        vm.keys("up up ret")
+        vm.wait_for("Player\n", offset=offset, timeout=6)
+        vm.key("f1")
+        offset = len(vm.read_log())
+        vm.keys("1 2 3")
+        assert vm.read_log()[offset:].count("FILE_SORT\n") == 3
+        # Shrink the window to expose three rows. The selection should
+        # stay on a visible page after wrapping to the last entry.
+        vm.key("1")
+        vm.drag_to(x + 918, y + 558, x + 918, y + 278)
+        vm.wait_for("WIN_RESIZE\n", offset=offset, timeout=6)
+        vm.keys("up up")
+        page = vm.dump("short-window")
+        assert any(
+            page.getpixel((x + 17, y + 116 + row * 36)) == (96, 205, 255)
+            for row in range(3)
+        ), "Selected file disappeared in a short window"
         vm.check_clean(vm.read_log())
         print(f"PASS CSV/plain preview difference {delta:.2f}%, PSV, Markdown, PBM and malformed fallback")
     finally:
