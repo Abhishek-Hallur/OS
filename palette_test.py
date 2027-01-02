@@ -14,6 +14,13 @@ def main():
         dark = vm.dump("default")
         dark.save(OUT / "night-desktop.png")
         assert dark.crop(area).getextrema() == ((32, 32),) * 3, "Expected charcoal Files surface"
+        vm.key("ctrl-g")
+        vm.dump("launcher").save(OUT / "launcher.png")
+        offset = len(vm.read_log())
+        vm.keys("w r i t ret")
+        vm.wait_for("Search\n", offset=offset, timeout=6)
+        vm.wait_for("Writer\n", offset=offset, timeout=6)
+        vm.key("esc")
         vm.keys("ctrl-k 1 esc")
         light = vm.dump("daylight")
         assert min(pair[0] for pair in light.crop(area).getextrema()) > 230

@@ -850,7 +850,8 @@ impl Canvas {
     pub fn icon_scaled(&mut self, x: i32, y: i32, i: usize, size: i32) {
         let idx = i % ACC.len();
         let (atlas, isz) = icon_atlas(self.scale_pct);
-        let sz = size.max(isz as i32);
+        if size < 4 { return; }
+        let sz = size;
         let r = (sz * 12 / 46).max(4) as f32;
         if let Some(mut pm) = Pixmap::new(sz as u32, sz as u32) {
             let acc = ACC[idx];
@@ -883,9 +884,33 @@ impl Canvas {
             self.border_rect(x, y, sz, sz, r as i32, ACC[idx], 256, WHITE, 46);
             self.rect(x + 1, y + 1, sz - 2, (sz - 2) / 2, (r as i32 - 2).max(2), WHITE, 24);
         }
-        let pad = (sz - isz as i32) / 2;
         let bytes = isz * isz;
-        self.mask_sized(x + pad, y + pad, isz, WHITE, &atlas[idx * bytes..][..bytes]);
+        let src = &atlas[idx * bytes..][..bytes];
+        if sz >= isz as i32 {
+            let pad = (sz - isz as i32) / 2;
+            self.mask_sized(x + pad, y + pad, isz, WHITE, src);
+        } else {
+            // A compact caption icon can be smaller than the selected DPI
+            // atlas. Resample one scanline at a time, within the caller's box.
+            let mut row = [0u8; 64];
+            let n = sz as usize;
+            for j in 0..n {
+                let y0 = j * isz / n;
+                let y1 = (j + 1) * isz / n;
+                for (i, pixel) in row[..n].iter_mut().enumerate() {
+                    let x0 = i * isz / n;
+                    let x1 = (i + 1) * isz / n;
+                    let mut sum = 0;
+                    for v in y0..y1 {
+                        for u in x0..x1 {
+                            sum += src[v * isz + u] as usize;
+                        }
+                    }
+                    *pixel = (sum / ((x1 - x0) * (y1 - y0))) as u8;
+                }
+                self.mask_sized(x, y + j as i32, n, WHITE, &row[..n]);
+            }
+        }
     }
 
     pub fn text(&mut self, mut x: i32, y: i32, s: &str, z: usize, c: u32) -> i32 {

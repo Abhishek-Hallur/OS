@@ -1,6 +1,6 @@
 Welcome to Luma
 
-F1 through F10 open the dock apps.
+F1 through F10 open the taskbar apps.
 F11 switches desks. F12 finds apps and files.
 
 Drag a title bar or use Ctrl+L / Ctrl+R to snap.

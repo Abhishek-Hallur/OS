@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "out"
 DISK_MARKER = b"LUMA-VM-VOLUME-01\0"
 W, H = 1920, 1080
-BAR_H, DOCK_H, DOCK_MARGIN = 38, 72, 14
+BAR_H, DOCK_H, DOCK_MARGIN = 38, 60, 0
 
 APP_NAMES = (
     "Files",
@@ -371,8 +371,8 @@ def run_desktop_parity_suite(luma_iso: Path, disk_path: Path, timeout_sec: float
         vm.key("f2")
         vm.wait_for("Writer\n", timeout=6.0)
         vm.key("ctrl-r")
-        # snap_app centers the window above the dock (46px icons, two 14px pads).
-        top = BAR_H + (H - (46 + 2 * 14) - DOCK_MARGIN - BAR_H - wh) // 2
+        # Snap within the work area above the taskbar.
+        top = (H - DOCK_H - wh) // 2
         im_before_drop = vm.dump("before-dnd")
         off_drop = len(vm.read_log())
         vm.drag_to(200, top + 100 + 18, W * 3 // 4, H // 2)

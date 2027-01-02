@@ -1,6 +1,7 @@
 mod compositor;
 mod files;
 mod panels;
+mod shell;
 mod ui;
 use crate::{fs::*, gfx::*, hal::*};
 pub(super) use compositor::{DragOp, SnapPreview};
@@ -100,10 +101,8 @@ fn clear_history() {
         *core::ptr::addr_of_mut!(REDO_LEN) = 0;
     }
 }
-const DOCK_STEP: i32 = 56;
-const DOCK_PAD: i32 = 14;
-const DOCK_H: i32 = 72;
-const DOCK_MARGIN: i32 = 14;
+const DOCK_H: i32 = 60;
+const DOCK_MARGIN: i32 = 0;
 // Ring-3 GUI snapshot staging buffer (single-threaded desktop loop on BSP).
 static mut KERNEL_SNAP: crate::display_proto::GuiSnapshot = unsafe { core::mem::zeroed() };
 const APPS: [&str; 11] = [
@@ -130,7 +129,7 @@ pub struct Desk {
     pub drag_op: DragOp,
     pub damage: compositor::DamageTracker,
     needs_full_compose: bool,
-    hovered: usize,
+    hovered: Option<shell::Target>,
 
     ram: usize,
     frames: u64,
@@ -202,7 +201,7 @@ impl Desk {
             drag_op: DragOp::None,
             damage: compositor::DamageTracker::new(w, h),
             needs_full_compose: true,
-            hovered: 11,
+            hovered: None,
 
             ram,
             frames: 0,
@@ -296,30 +295,6 @@ impl Desk {
             + s(30);
         (end + 12 - self.win_height(3)).max(0)
     }
-    pub(super) fn dock_metrics(&self) -> (i32, i32, i32, i32) {
-        let sc = self.effective_scale() as i32;
-        let max_step = ((self.w - 40) / 11).max(36);
-        let step = ((DOCK_STEP * sc + 50) / 100).min(max_step);
-        // Leave at least four physical pixels on both sides on narrow displays.
-        let pad = ((DOCK_PAD * sc + 50) / 100).min((self.w - 8 - step * 11) / 2).max(6);
-        let icon = ((46 * sc + 50) / 100).min(step - 6).max(24);
-        let h = icon + (pad * 2).max(16);
-        (step, pad, icon, h)
-    }
-    pub(super) fn dock_rect(&self) -> (i32, i32, i32, i32) {
-        let (step, pad, _, dh) = self.dock_metrics();
-        let dw = 11 * step + pad * 2;
-        let dx = (self.w - dw) / 2;
-        let dy = self.h - dh - DOCK_MARGIN;
-        (dx, dy, dw, dh)
-    }
-    pub fn clock_rect(&self) -> (i32, i32, i32, i32) {
-        let sc = self.effective_scale();
-        let bar_h = self.sc(BAR_H).min(76);
-        let cw = Canvas::text_width_scaled("00:00", 0, sc) + 22;
-        let ch = ((28 * sc as i32 + 50) / 100).min(bar_h - 6).max(24);
-        (self.w - cw - 10, (bar_h - ch) / 2, cw, ch)
-    }
     pub fn set_modes(&mut self, modes: &[(u16, u16)]) {
         let n = modes.len().min(16);
         self.modes[..n].copy_from_slice(&modes[..n]);
@@ -327,8 +302,8 @@ impl Desk {
     }
     fn scaled_bounds(&self) -> (i32, i32, i32, i32) {
         let sc = self.effective_scale() as i32;
-        let (_, dy, _, _) = self.dock_rect();
-        let bar = self.sc(BAR_H).min(76);
+        let dy = self.taskbar_y();
+        let bar = 0;
         let max_w = (self.w - 24).max(480);
         let max_h = (dy - bar - 20).max(TITLE_H);
         let base_w = (self.w * 60 / 100).clamp(624, 920);
@@ -411,9 +386,9 @@ impl Desk {
             }
         }
     }
-    pub(super) fn mark_dock_damage(&mut self) {
-        let (dx, dy, dw, dh) = self.dock_rect();
-        self.damage.add(dx - 24, dy - self.sc(48), dw + 48, dh + 60);
+    pub(super) fn mark_taskbar_damage(&mut self) {
+        let y = self.taskbar_y() - self.sc(48);
+        self.damage.add(0, y, self.w, self.h - y);
     }
     fn maybe_log_resize_snap(&mut self) {
         if self.did_resize && self.did_snap && !self.resize_snap_logged {
@@ -484,7 +459,7 @@ impl Desk {
         w.desk = self.space;
         self.paint_blocked[i] = false;
         self.mark_win_damage(i);
-        self.mark_dock_damage();
+        self.mark_taskbar_damage();
         self.needs_full_compose = true;
         crate::process::invalidate_gui(i);
         crate::process::invalidate_gui(4);
@@ -502,7 +477,7 @@ impl Desk {
             if i == 8 {
                 self.playing = false
             }
-            self.mark_dock_damage();
+            self.mark_taskbar_damage();
             self.needs_full_compose = true;
             crate::process::invalidate_gui(4);
         }
@@ -513,7 +488,7 @@ impl Desk {
             let w = &mut self.windows[i];
             w.desk = 2;
             w.minimized = true;
-            self.mark_dock_damage();
+            self.mark_taskbar_damage();
             self.needs_full_compose = true;
             crate::process::invalidate_gui(4);
         }
@@ -522,7 +497,7 @@ impl Desk {
         if i < 11 && target_desk < 2 {
             self.mark_win_damage(i);
             self.windows[i].desk = target_desk;
-            self.mark_dock_damage();
+            self.mark_taskbar_damage();
             self.needs_full_compose = true;
             crate::process::invalidate_gui(i);
             crate::process::invalidate_gui(4);
@@ -530,8 +505,8 @@ impl Desk {
         }
     }
     fn maximized_bounds(&self) -> (i32, i32, i32, i32) {
-        let top = self.sc(BAR_H).min(76) + 10;
-        let bottom = self.dock_rect().1 - 10;
+        let top = 10;
+        let bottom = self.taskbar_y() - 10;
         (12, top, self.w - 24, (bottom - top).max(TITLE_H))
     }
     fn toggle_max(&mut self, i: usize) {
@@ -567,8 +542,8 @@ impl Desk {
                 return;
             }
             self.mark_win_damage(i);
-            let min_y = self.sc(BAR_H).min(76) + 2;
-            let max_y = (self.dock_rect().1 - TITLE_H - 12).max(min_y);
+            let min_y = 2;
+            let max_y = (self.taskbar_y() - TITLE_H - 12).max(min_y);
             let w = &mut self.windows[i];
             w.x = x.clamp(0, (self.w - w.w).max(0));
             w.y = y.clamp(min_y, max_y);
@@ -579,8 +554,8 @@ impl Desk {
     fn snap_app(&mut self, i: usize, n: u8) {
         if i < 11 {
             self.mark_win_damage(i);
-            let bar = self.sc(BAR_H).min(76);
-            let bottom = self.dock_rect().1;
+            let bar = 0;
+            let bottom = self.taskbar_y();
             let half_w = ((self.w - 30) / 2).max(420).min(self.w - 20);
             let full_w = self.default_win_w().min(self.w - 20);
             let win_h = self.win_h().min((bottom - bar - 20).max(TITLE_H));
@@ -1483,7 +1458,13 @@ impl Desk {
                 self.action((c - 49) as usize);
                 return;
             }
+            let search = self.panel == 1 && c.is_ascii_graphic();
             self.dismiss_panel();
+            if search && self.vol.enabled[10] {
+                self.key(139);
+                self.dispatch_gui(10, crate::display_proto::EVENT_KEY, c as i32, 0);
+                return;
+            }
             if c < 128 {
                 return;
             }
@@ -1527,22 +1508,13 @@ impl Desk {
     pub fn click(&mut self, x: i32, y: i32) {
         log("CLICK\n");
         self.drag_op = DragOp::None;
-        if y < self.sc(BAR_H).min(76) {
-            self.header_click(x);
+        if y >= self.taskbar_y() {
+            self.taskbar_click(x, y);
             return;
         }
         if self.panel != 0 {
             self.panel_click(x, y);
             return;
-        }
-        let (dx, dy, dw, dh) = self.dock_rect();
-        let (d_step, d_pad, _, _) = self.dock_metrics();
-        if y >= dy && y < dy + dh && x >= dx + d_pad && x < dx + dw - d_pad {
-            let i = ((x - (dx + d_pad)) / d_step) as usize;
-            if i < 11 {
-                self.key(if i == 10 { 139 } else { 128 + i as u8 });
-                return;
-            }
         }
         for i in self.order.into_iter().rev() {
             let w = self.windows[i];
@@ -1568,24 +1540,7 @@ impl Desk {
                 }
             }
             if b < TITLE_H {
-                let desk_tag = if cur_w.desk == 0 { "Desk 01" } else { "Desk 02" };
-                let tag_w = Canvas::text_width_scaled(desk_tag, 0, self.effective_scale()) + 16;
-                if (12..34).contains(&a) {
-                    self.close(i)
-                } else if (34..56).contains(&a) {
-                    self.minimize(i)
-                } else if (56..78).contains(&a) {
-                    self.toggle_max(i)
-                } else if a >= cur_w.w - tag_w - 16 && a < cur_w.w - 8 {
-                    self.move_window_to_desk(i, cur_w.desk ^ 1);
-                } else if !self.windows[i].maximized {
-                    self.drag_op = DragOp::Move {
-                        app: i,
-                        off_x: a,
-                        off_y: b,
-                        preview: SnapPreview::None,
-                    };
-                }
+                self.title_click(i, a, b);
             } else if i == 0 && self.mode == 0 && !self.trash {
                 // Check if click starts on a visible Files row (supports both click and DnD).
                 let sc = self.effective_scale() as i32;
@@ -1630,8 +1585,8 @@ impl Desk {
         self.ensure_valid_doc();
     }
     pub fn pointer_move(&mut self, mx: i32, my: i32) -> bool {
-        let bar_h = self.sc(BAR_H).min(76);
-        let dock_top = self.dock_rect().1;
+        let bar_h = 0;
+        let dock_top = self.taskbar_y();
         match self.drag_op {
             DragOp::None => false,
             DragOp::Move {
@@ -1760,8 +1715,8 @@ impl Desk {
     pub fn pointer_up(&mut self, mx: i32, my: i32) -> bool {
         let op = self.drag_op;
         self.drag_op = DragOp::None;
-        let bar_h = self.sc(BAR_H).min(76);
-        let dock_top = self.dock_rect().1;
+        let bar_h = 0;
+        let dock_top = self.taskbar_y();
         match op {
             DragOp::None => false,
             DragOp::Move { app, preview, .. } => {
@@ -1855,20 +1810,9 @@ impl Desk {
     }
     pub fn hover(&mut self, x: i32, y: i32) -> bool {
         let prev = self.hovered;
-        let (dx, dy, dw, dh) = self.dock_rect();
-        let (d_step, d_pad, _, _) = self.dock_metrics();
-        self.hovered = if y >= dy && y < dy + dh && x >= dx + d_pad && x < dx + dw - d_pad {
-            let i = ((x - (dx + d_pad)) / d_step) as usize;
-            if i < 11 {
-                i
-            } else {
-                11
-            }
-        } else {
-            11
-        };
+        self.hovered = self.target(x, y);
         if prev != self.hovered {
-            self.mark_dock_damage();
+            self.mark_taskbar_damage();
             self.needs_full_compose = true;
             true
         } else {
@@ -1929,11 +1873,16 @@ impl Desk {
     pub fn clock(&self, g: &mut Canvas) {
         g.scale_pct = self.effective_scale();
         let (cx, cy, cw, ch) = self.clock_rect();
-        g.border_rect(cx, cy, cw, ch, 9, crate::palette::CHROME, 195, 0xffffff, 34);
+        let dark = self.vol.theme == 1;
+        let paper = if dark { crate::palette::CHROME } else { 0xf2f6ff };
+        g.rect(cx, cy, cw, ch, 0, paper, 256);
+        if self.notice.len() > 0 {
+            g.rect(cx + cw - 6, cy + 4, 6, 6, 3, self.theme_accent(dark), 256);
+        }
         let t = ticks();
         let s = fmt(format_args!("{:02}:{:02}", t / 6000 % 100, t / 100 % 60));
         let tw = Canvas::text_width_scaled(s.str(), 0, g.scale_pct);
-        g.text(cx + (cw - tw) / 2, cy + (ch - (18 * g.scale_pct as i32 / 100)).max(2) / 2, s.str(), 0, WHITE);
+        g.text(cx + (cw - tw) / 2, cy + (ch - (18 * g.scale_pct as i32 / 100)).max(2) / 2, s.str(), 0, if dark { WHITE } else { 0x172038 });
     }
     fn paint_client(&mut self, i: usize, g: &mut Canvas, x: i32, y: i32, w: i32, win_h: i32, bg: u32) {
         let client_h = (win_h - TITLE_H).max(1);
@@ -2019,7 +1968,6 @@ impl Desk {
         let t = ticks();
         self.frames += 1;
         g.wall(self.vol.theme);
-        self.chrome(g);
         let top_win = self.top();
         let dark_global = self.vol.theme == 1;
         for i in self.order {
@@ -2058,53 +2006,14 @@ impl Desk {
                     if focused { 195 } else { 70 },
                 )
             };
-            g.shadow(x, y, w, win_h, 18);
-            ui::card(g, x, y, w, win_h, 18, bg, 256, stroke, stroke_a);
+            g.shadow(x, y, w, win_h, 10);
+            ui::card(g, x, y, w, win_h, 10, bg, 256, stroke, stroke_a);
             // Titlebar surface band
             let title_bg = if dark { crate::palette::TITLE } else { 0xeef2fb };
-            g.rect(x + 1, y + 1, w - 2, TITLE_H - 1, 17, title_bg, if focused { 245 } else { 180 });
+            g.rect(x + 1, y + 1, w - 2, TITLE_H - 1, 9, title_bg, if focused { 245 } else { 180 });
             // Square off bottom corners of titlebar tint cleanly
             g.rect(x + 1, y + TITLE_H - 16, w - 2, 16, 0, title_bg, if focused { 245 } else { 180 });
-            // Window controls (Close / Minimize / Maximize-Restore)
-            let dots = if focused {
-                [0xff5f57, 0xfebc2e, 0x28c840]
-            } else {
-                [0x67728b, 0x67728b, 0x67728b]
-            };
-            for j in 0..3 {
-                g.rect(
-                    x + 18 + 21 * j,
-                    y + 18,
-                    12,
-                    12,
-                    6,
-                    dots[j as usize],
-                    256,
-                );
-            }
-            let title_w = Canvas::text_width_scaled(APPS[i], 1, g.scale_pct);
-            g.text(
-                x + (w - title_w) / 2,
-                y + (TITLE_H - self.sc(24)).max(4) / 2,
-                APPS[i],
-                1,
-                if focused { c } else { sub },
-            );
-            let desk_tag = if win.desk == 0 { "Desk 01" } else { "Desk 02" };
-            let tag_w = Canvas::text_width_scaled(desk_tag, 0, g.scale_pct) + 16;
-            let tag_h = self.sc(24).min(TITLE_H - 12);
-            ui::badge(
-                g,
-                x + w - tag_w - 12,
-                y + (TITLE_H - tag_h) / 2,
-                tag_h,
-                desk_tag,
-                if dark { crate::palette::CARD } else { 0xe2e8f6 },
-                220,
-                sub,
-                sub,
-                28,
-            );
+            self.draw_title(g, i, x, y, w, if focused { c } else { sub });
 
             // Ring-3 GUI client rendering via SurfacePool + on-demand Paint fallback.
             self.paint_client(i, g, x, y, w, win_h, bg);
@@ -2112,58 +2021,13 @@ impl Desk {
         }
         if let DragOp::Move { preview, .. } = self.drag_op {
             if let Some((px, py, pw, ph)) =
-                compositor::snap_preview_rect(preview, self.w, self.sc(BAR_H).min(76), self.dock_rect().1)
+                compositor::snap_preview_rect(preview, self.w, 0, self.taskbar_y())
             {
                 g.border_rect(px, py, pw, ph, 16, 0x4b7ec9, 44, crate::palette::ACCENT, 210);
             }
         }
-        // Floating centered glass dock
-        let (dx, dy, dw, dh) = self.dock_rect();
-        let (d_step, d_pad, d_icon, _) = self.dock_metrics();
-        let d_rad = (dh / 3).clamp(14, 30);
-        g.shadow(dx, dy, dw, dh, d_rad);
-        g.glass(dx, dy, dw, dh, d_rad, crate::palette::CHROME, 174);
-        for i in 0..11 {
-            let slot_x = dx + d_pad + i as i32 * d_step;
-            let ix = slot_x + (d_step - d_icon) / 2;
-            let hovered = self.hovered == i;
-            if hovered {
-                g.border_rect(ix - 4, dy + 4, d_icon + 8, dh - 8, 16, 0xffffff, 26, 0xffffff, 48);
-                let label = fmt(format_args!(
-                    "F{}  {}",
-                    if i == 10 { 12 } else { i + 1 },
-                    APPS[i]
-                ));
-                let lw = Canvas::text_width_scaled(label.str(), 0, g.scale_pct) + 24;
-                let tx = (ix + d_icon / 2 - lw / 2).clamp(8, self.w - lw - 8);
-                let ty = dy - self.sc(40);
-                g.shadow(tx, ty, lw, self.sc(30), 10);
-                g.border_rect(tx, ty, lw, self.sc(30), 10, crate::palette::CHROME, 238, 0xffffff, 44);
-                g.text(tx + 12, ty + 6, label.str(), 0, WHITE);
-            }
-            let iy = if hovered && !self.vol.reduced {
-                dy + (dh - d_icon) / 2 - 4
-            } else {
-                dy + (dh - d_icon) / 2 - 1
-            };
-            g.icon_scaled(ix, iy, i, d_icon);
-            if self.windows[i].desk == self.space {
-                let active = i == top_win;
-                let ind_w = if active { self.sc(14) } else { self.sc(6) };
-                g.rect(
-                    ix + (d_icon - ind_w) / 2,
-                    dy + dh - 8,
-                    ind_w,
-                    4,
-                    2,
-                    if active { crate::palette::ACCENT } else { 0xd0d9ef },
-                    256,
-                );
-            } else if self.windows[i].minimized {
-                g.rect(ix + (d_icon - 4) / 2, dy + dh - 8, 4, 4, 2, 0xfebc2e, 220);
-            }
-        }
         self.draw_panel(g);
+        self.draw_taskbar(g);
         if let DragOp::DndActive {
             cur_x,
             cur_y,

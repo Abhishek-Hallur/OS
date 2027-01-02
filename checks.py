@@ -1,7 +1,7 @@
 from pathlib import Path
 import time
 def win_pos(W, H, i):
-    bar_h, dock_h, dock_margin = 38, 72, 14
+    bar_h, dock_h, dock_margin = 38, 60, 0
     default_w = max(624, min(920, W * 60 // 100))
     win_h = max(456, min(560, H - 178))
     area_h = max(24, H - bar_h - dock_h - dock_margin - win_h)

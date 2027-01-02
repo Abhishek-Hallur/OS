@@ -10,6 +10,14 @@ Completed the handoff policy update in the user-level Codex instructions and thi
 
 Update this file at meaningful milestones, before long operations, immediately on a low-credit or execution-limit warning, and before handing off unfinished work. Save early even when remaining usage is unknown. Preserve concurrent work and distinguish local changes from the last verified release.
 
+## Shell continuation after app restart
+
+Second local build verified, SHA256 `565243c7a8185333dabd5c84ab36bec9e55e3c8ef7dcdbca62dec3aa9cc20804`. palette_test.py passed default Night, launcher typing into Search, opening Writer and switching themes in QEMU. Captured reports/launcher.png and reports/night-desktop.png. Hosted acceptance pending. The previous checksum belongs to the older Night build.
+
+First local shell build verified with verify.py and 13/13 pointer checks via python -B click_suite.py --local, including right-side caption buttons and active taskbar minimize/restore. Files uses an adaptive command bar and details columns. Still local. Next correct high-DPI icon bounds, add keyboard access to the launcher, rebuild and run hosted acceptance.
+
+Resumed clean main 347e042. No running local VM. Continue the Windows-inspired shell with functional window controls, taskbar and synchronized input tests. Keep the saved VirtualBox session untouched. Validate with bounded offline QEMU and hosted checks before merging.
+
 ## Verified Night desktop and kernel integration
 
 Completed the review and color update. Verified GitHub main fast-forwarded from e535859 to 3e8fa2b, identical to the tested review head. No pending source changes. The overall OS project remains unfinished.

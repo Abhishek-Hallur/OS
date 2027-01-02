@@ -26,7 +26,7 @@ def test(send,present_key):
     keys('4 5 2')
     night=capture('night-controls')
     w,h=quick.size
-    assert ImageChops.difference(quick,night).crop((max(0,w-420),40,w,min(h,460))).getbbox()
+    assert ImageChops.difference(quick,night).crop((max(0,w-420),max(0,h-420),w,h-64)).getbbox()
     keys('esc f4')
     settings=capture('settings')
     keys('ctrl-o')

@@ -42,17 +42,17 @@ impl Inbox {
 }
 impl Desk {
     fn overview_rect(&self) -> (i32, i32, i32, i32) {
-        let bar = self.sc(BAR_H).min(76);
+        let bar = 0;
         let pw = (self.w * 78 / 100).clamp(720, self.sc(960)).min(self.w - 24);
-        let ph = (self.h - bar - 24).min(620);
+        let ph = (self.taskbar_y() - bar - 24).min(620);
         let px = (self.w - pw) / 2;
-        let py = bar + (self.h - bar - ph) / 2;
+        let py = bar + (self.taskbar_y() - bar - ph) / 2;
         (px, py, pw, ph)
     }
     fn quick_rect(&self) -> (i32, i32, i32, i32) {
         let pw = self.sc(396).min(self.w - 24);
-        let top = self.sc(BAR_H).min(76) + 8;
-        (self.w - pw - 12, top, pw, self.sc(344).min(self.h - top - 12))
+        let ph = self.sc(344).min(self.taskbar_y() - 20);
+        (self.w - pw - 12, self.taskbar_y() - ph - 8, pw, ph)
     }
     // One source of geometry for all nine keyboard and pointer targets.
     fn quick_target(&self, index: usize) -> (i32, i32, i32, i32) {
@@ -72,19 +72,32 @@ impl Desk {
         }
     }
     fn menu_rect(&self) -> (i32, i32, i32, i32) {
-        let bar_h = self.sc(BAR_H).min(76);
-        let pw = self.sc(286).min(self.w - 24);
-        let ph = (self.sc(66) + 6 * self.sc(42)).min(self.h - bar_h - 24);
-        (12, bar_h + 8, pw, ph)
+        let pw = self.sc(456).min(self.w - 24);
+        let ph = self.sc(396).min(self.taskbar_y() - 20);
+        (12, self.taskbar_y() - ph - 8, pw, ph)
     }
-    fn header_labels(&self) -> (&'static str, &'static str) {
-        if self.w < self.sc(580) {
-            ("All", "Search")
-        } else {
-            ("Overview", "Search  F12")
+    // Search, twelve launcher tiles and the two system actions below.
+    fn launcher_tile(&self, index: usize) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = self.menu_rect();
+        let inset = self.sc(14);
+        let space = w - inset * 2;
+        let band = (h / 6).min(self.sc(62));
+        match index {
+            12 => (x + inset, y + 10, space, band - 14),
+            13 | 14 => (
+                x + inset + (index - 13) as i32 * (space / 2),
+                y + h - band + 6, space / 2 - 4, band - 16,
+            ),
+            _ => {
+                let column = space / 4;
+                let row = (h - 2 * band) / 3;
+                (x + inset + index as i32 % 4 * column,
+                 y + band + index as i32 / 4 * row, column - 4, row - 5)
+            }
         }
     }
     fn mark_panel_damage(&mut self, p: u8) {
+        self.mark_taskbar_damage();
         match p {
             1 => {
                 let (px, py, pw, ph) = self.menu_rect();
@@ -93,7 +106,6 @@ impl Desk {
             2 => {
                 let (px, py, pw, ph) = self.quick_rect();
                 self.damage.add(px - 20, py - 10, pw + 40, ph + 34);
-                self.damage.add(0, 0, self.w, self.sc(BAR_H).min(76));
             }
             3 => {
                 self.damage.mark_full();
@@ -126,89 +138,6 @@ impl Desk {
             3 => "OVERVIEW\n",
             _ => "DISMISS\n",
         })
-    }
-    pub(super) fn chrome(&self, g: &mut Canvas) {
-        let sc = g.scale_pct.max(100);
-        let bar_h = self.sc(BAR_H).min(76);
-        g.glass(0, 0, self.w, bar_h, 0, crate::palette::CHROME, 196);
-        let mut lx = self.sc(18);
-        for j in 0..3 {
-            let bw = self.sc(4).max(3);
-            let bh = self.sc(10 + j * 4);
-            let by = (bar_h - self.sc(18)) / 2 + self.sc(8 - j * 4);
-            g.rect(lx + j * self.sc(6), by, bw, bh, 2, crate::palette::ACCENT, 256);
-        }
-        lx += self.sc(24);
-        lx = g.text(lx, (bar_h - self.sc(24)) / 2, "Luma", 1, WHITE) + self.sc(16);
-        let desk_label = if self.space == 0 { "Desk 01" } else { "Desk 02" };
-        let desk_w = Canvas::text_width_scaled(desk_label, 0, sc) + self.sc(24);
-        let pill_h = self.sc(26).min(bar_h - 6);
-        let pill_y = (bar_h - pill_h) / 2;
-        g.border_rect(lx, pill_y, desk_w, pill_h, 8, WHITE, 16, WHITE, 22);
-        g.text(lx + self.sc(12), pill_y + (pill_h - self.sc(18)) / 2, desk_label, 0, WHITE);
-        lx += desk_w + self.sc(18);
-        let (overview, search_lbl) = self.header_labels();
-        g.text(lx, (bar_h - self.sc(18)) / 2, overview, 0, WHITE);
-
-        let (clk_x, _, _, _) = self.clock_rect();
-        let mut rx = clk_x - self.sc(16);
-        let alerts_lbl = "Alerts";
-        let alerts_w = Canvas::text_width_scaled(alerts_lbl, 0, sc);
-        rx -= alerts_w + self.sc(14);
-        g.text(rx, (bar_h - self.sc(18)) / 2, alerts_lbl, 0, WHITE);
-        if self.notice.len() != 0 {
-            g.rect(rx + alerts_w + 4, (bar_h - self.sc(12)) / 2, 7, 7, 3, 0x62e6c8, 256);
-        }
-        rx -= self.sc(20);
-        let ctrl_lbl = "Controls";
-        let ctrl_w = Canvas::text_width_scaled(ctrl_lbl, 0, sc);
-        rx -= ctrl_w;
-        if self.panel == 2 {
-            g.border_rect(rx - 8, pill_y, ctrl_w + 16, pill_h, 9, WHITE, 30, WHITE, 38);
-        }
-        g.text(rx, (bar_h - self.sc(18)) / 2, ctrl_lbl, 0, WHITE);
-        rx -= self.sc(22);
-        let search_w = Canvas::text_width_scaled(search_lbl, 0, sc);
-        rx -= search_w;
-        g.text(rx, (bar_h - self.sc(18)) / 2, search_lbl, 0, 0xdbe5fa);
-        self.clock(g)
-    }
-    pub(super) fn header_click(&mut self, x: i32) {
-        let sc = self.effective_scale();
-        let s = |v: i32| self.sc(v);
-        let luma_end = s(42) + Canvas::text_width_scaled("Luma", 1, sc) + s(10);
-        let desk_label = if self.space == 0 { "Desk 01" } else { "Desk 02" };
-        let desk_w = Canvas::text_width_scaled(desk_label, 0, sc) + s(24);
-        let desk_end = luma_end + desk_w + s(12);
-        let (overview, search) = self.header_labels();
-        let ov_end = desk_end + Canvas::text_width_scaled(overview, 0, sc) + s(18);
-
-        let (clk_x, _, _, _) = self.clock_rect();
-        let alerts_w = Canvas::text_width_scaled("Alerts", 0, sc);
-        let alerts_x = clk_x - s(16) - alerts_w - s(14);
-        let ctrl_w = Canvas::text_width_scaled("Controls", 0, sc);
-        let ctrl_x = alerts_x - s(20) - ctrl_w;
-        let search_w = Canvas::text_width_scaled(search, 0, sc);
-        let search_x = ctrl_x - s(22) - search_w;
-
-        if x >= 4 && x < luma_end {
-            self.panel(1)
-        } else if x >= luma_end && x < desk_end {
-            self.dismiss_panel();
-            self.key(138)
-        } else if x >= desk_end && x < ov_end {
-            self.panel(3)
-        } else if x >= search_x - 10 && x < ctrl_x - 10 {
-            self.dismiss_panel();
-            self.key(139)
-        } else if x >= ctrl_x - 10 && x < alerts_x - 10 {
-            self.panel(2)
-        } else if x >= alerts_x - 10 && x < clk_x - 4 {
-            self.dismiss_panel();
-            self.raise(7)
-        } else {
-            self.dismiss_panel();
-        }
     }
     fn ordered(&self) -> impl Iterator<Item = usize> + '_ {
         self.order
@@ -279,14 +208,21 @@ impl Desk {
     pub(super) fn panel_click(&mut self, x: i32, y: i32) {
         match self.panel {
             1 => {
-                let (px, py, pw, _) = self.menu_rect();
-                let top = py + self.sc(58);
-                let step = self.sc(42);
-                if x >= px + 10 && x < px + pw - 10 && y >= top && y < top + step * 6 {
-                    self.action(((y - top) / step) as usize)
-                } else {
-                    self.dismiss_panel();
+                for i in 0..15 {
+                    let (a, b, w, h) = self.launcher_tile(i);
+                    if (a..a + w).contains(&x) && (b..b + h).contains(&y) {
+                        self.dismiss_panel();
+                        match i {
+                            0..=9 => self.raise(i),
+                            10 | 12 => self.key(139),
+                            11 => self.panel(3),
+                            13 => self.key(138),
+                            _ => self.panel(2),
+                        }
+                        return;
+                    }
                 }
+                self.dismiss_panel();
             }
             2 => {
                 for i in 0..9 {
@@ -334,7 +270,7 @@ impl Desk {
             _ => self.overview_rect(),
         };
         if self.panel == 3 {
-            let bar = self.sc(BAR_H).min(76);
+            let bar = 0;
             g.rect(0, bar, self.w, self.h - bar, 0, 0x070c1e, 145)
         }
         g.shadow(x, y, w, h, 20);
@@ -346,39 +282,41 @@ impl Desk {
         };
         g.glass(x, y, w, h, 20, paper, if dark { 244 } else { 248 });
         if self.panel == 1 {
-            // KDE Plasma-inspired clean launcher
-            let sc = g.scale_pct.max(100);
-            let s = |v: i32| self.sc(v);
-            for j in 0..3 {
-                g.rect(x + s(22) + j * s(5), y + s(26) - j * s(3), s(3).max(2), s(8 + j * 3), 1, BLUE, 256)
-            }
-            g.text(x + s(44), y + s(14), "Luma   0.3", 1, c);
-            g.rect(x + s(20), y + s(49), w - s(40), 1, 0, sub, 48);
-            let step = s(42);
-            let row_h = s(34);
-            for (i, (label, hint)) in [
-                ("Settings", "F4"),
-                ("System monitor", "F8"),
-                ("Software", "F6"),
-                ("Window overview", "Ctrl O"),
-                ("Switch desk", "F11"),
-                ("Quick controls", "Ctrl K"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let v = y + s(62) + i as i32 * step;
-                if v + row_h > y + h - 8 {
-                    break;
+            let accent = self.theme_accent(dark);
+            for i in 0..15 {
+                let (tx, ty, tw, th) = self.launcher_tile(i);
+                let center = tx + tw / 2;
+                let text = match i {
+                    0..=10 => APPS[i],
+                    11 => "Overview",
+                    12 => "Search apps and files    F12",
+                    13 => if self.space == 0 { "Switch to Desk 2" } else { "Switch to Desk 1" },
+                    _ => "Quick controls",
+                };
+                let label_w = Canvas::text_width_scaled(text, 0, g.scale_pct);
+                let line = self.sc(18);
+                let mut baseline = ty + (th - line) / 2;
+                if i < 12 {
+                    let icon = self.sc(36).min(th - line - 9);
+                    g.rect(tx, ty, tw, th, 8, card, 130);
+                    if icon >= 12 {
+                        let iy = ty + (th - icon - line - 4) / 2;
+                        if i == 11 {
+                            let dim = icon * 2 / 3;
+                            g.border_rect(center - icon / 2, iy, dim, dim, 4, accent, 70, accent, 255);
+                            g.border_rect(center - icon / 6, iy + icon / 3, dim, dim, 4, BLUE, 255, WHITE, 180);
+                        } else {
+                            g.icon_scaled(center - icon / 2, iy, i, icon);
+                        }
+                        baseline = iy + icon + 4;
+                    }
+                } else {
+                    g.border_rect(tx, ty, tw, th, 8, card, 240, sub, 55);
+                    if i == 12 { g.rect(tx + 4, ty + th - 2, tw - 8, 2, 1, accent, 256); }
                 }
-                if i % 2 == 0 {
-                    g.rect(x + s(12), v - s(3), w - s(24), row_h, 9, card, if dark { 110 } else { 140 });
+                if label_w < tw && line <= th {
+                    g.text(center - label_w / 2, baseline, text, 0, if i == 12 { accent } else { c });
                 }
-                g.text(x + s(22), v + s(3), label, 0, c);
-                let hw = Canvas::text_width_scaled(hint, 0, sc) + s(14);
-                let bh = s(24);
-                g.border_rect(x + w - hw - s(18), v + (row_h - s(6) - bh) / 2, hw, bh, 6, card, 230, sub, 30);
-                g.text(x + w - hw - s(11), v + (row_h - s(6) - s(18)) / 2, hint, 0, sub);
             }
         } else if self.panel == 2 {
             let sc = self.effective_scale();

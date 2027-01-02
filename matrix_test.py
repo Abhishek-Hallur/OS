@@ -39,30 +39,14 @@ def sv(v, sc):
     return (v * sc + 50) // 100
 
 def check_layout_fit(w, h, sc):
-    bar_h = min(76, sv(38, sc))
-    # Header left width
-    lx = sv(18, sc) + sv(24, sc) + tw('Luma', 1, sc) + sv(16, sc)
-    desk_w = tw('Desk 01', 0, sc) + sv(24, sc)
-    compact = w < sv(580, sc)
-    lx += desk_w + sv(18, sc) + tw('All' if compact else 'Overview', 0, sc)
-    # Header right width
-    clk_w = tw('00:00', 0, sc) + 22
-    rx = w - clk_w - 10 - sv(16, sc)
-    rx -= tw('Alerts', 0, sc) + sv(14, sc) + sv(20, sc)
-    rx -= tw('Controls', 0, sc) + sv(22, sc)
-    rx -= tw('Search' if compact else 'Search  F12', 0, sc)
-    if lx + 12 >= rx:
-        return False, f'header_overlap({lx}>={rx})'
-    # Dock width
-    max_step = max(36, (w - 40) // 11)
-    step = min(max_step, sv(56, sc))
-    pad = max(6, min((w - 8 - step * 11) // 2, sv(14, sc)))
-    icon = max(24, min(step - 6, sv(46, sc)))
-    dh = icon + max(16, pad * 2)
-    dw = 11 * step + pad * 2
-    if dw > w - 8:
-        return False, f'dock_overflow({dw}>{w - 8})'
-    usable_h = h - bar_h - dh - 14
+    clock = w - tw('00:00', 0, sc) - 26
+    right = clock - min(sv(46, sc), 62) - 8
+    side = max(124, w - right)
+    step = max(24, min(sv(48, sc), (w - 2*side)//11))
+    left = (w - 11 * step)//2
+    if left < 72 or left + 11*step > right:
+        return False, 'taskbar_overlap'
+    usable_h = h - min(sv(60, sc), 92)
     if usable_h < 300:
         return False, f'short_workspace({usable_h}px)'
     # Menu height/width
@@ -153,9 +137,9 @@ def exercise(p, log, mode, w, h, sc):
     if (f'GOP {mode} ' not in txt or f'UI_SCALE {sc}\n' not in txt
             or 'RESTORED' not in txt or 'GOP_FALLBACK' in txt):
         return False, 'mode_or_scale_mismatch'
-    # Click Luma menu (top-left) and press F4 Settings
+    # Click Luma menu (bottom-left) and press F4 Settings
     cur = (w // 2, h // 2)
-    cur = move_to(p, cur, (40, sv(27, sc)))
+    cur = move_to(p, cur, (40, h - 30))
     click(p)
     p.stdin.write(b'sendkey f4 35\n'); p.stdin.flush()
     deadline = time.perf_counter() + 4
@@ -166,13 +150,9 @@ def exercise(p, log, mode, w, h, sc):
                 return False, 'menu_fail'
             x, y, width, _ = win_pos(w, h, 3)
             if sc != 100:
-                step = min(max(36, (w - 40)//11), sv(56, sc))
-                pad = max(6, min((w - 8 - 11*step)//2, sv(14, sc)))
-                dock = min(step - 6, sv(46, sc)) + max(16, pad*2)
-                bar = sv(38, sc)
-                area = h - 14 - dock - bar
+                area = h - min(sv(60, sc), 92)
                 height = min(min(560, h - 178)*sc//100, area - 20)
-                y = bar + (area - height)//2
+                y = (area - height)//2
                 x, width = 0, w
             appearance = max(96, 62 + sv(30, sc))
             center = appearance + sv(106, sc) + sv(32, sc) - 4 + sv(32, sc)//2

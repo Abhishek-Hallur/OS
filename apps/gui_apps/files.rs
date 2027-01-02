@@ -12,6 +12,47 @@ use sdk::{run_app, GuiApp};
 #[derive(Default)]
 struct FilesApp;
 
+// The kernel routes drag starts from row zero at 100 scaled pixels. Keep
+// column captions above that boundary, even on a narrow or scaled window.
+struct Commands {
+    top: i32,
+    height: i32,
+    trash_w: i32,
+    new_x: i32,
+    new_w: i32,
+    actions_x: i32,
+    actions_y: i32,
+    step: i32,
+    inline: bool,
+}
+
+impl Commands {
+    fn layout(w: i32, h: i32, sc: i32, trash: bool) -> Self {
+        let s = |v| (v * sc + 50) / 100;
+        let trash_w = atlas_text_width(if trash { "< Home" } else { "Trash  T" }, 0) + s(24);
+        let new_x = 16 + trash_w + 8;
+        let new_w = atlas_text_width("+  New file", 0) + s(24);
+        let left = if trash { new_x } else { new_x + new_w } + s(20);
+        let inline = w - left - 16 >= s(72) * 6;
+        let top = TITLE_H + (s(100) - TITLE_H - s(48)) / 2;
+        let actions_x = if inline { left } else { 16 };
+        Self {
+            top, height: s(25), trash_w, new_x, new_w, actions_x, inline,
+            actions_y: if inline { top } else { h - s(54) + 2 },
+            step: ((w - actions_x - 10) / 6).min(s(98)),
+        }
+    }
+}
+
+fn type_label(name: &str) -> &'static str {
+    if preview::markdown(name) { return "Markdown"; }
+    if preview::separator(name).is_some() { return "Table"; }
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    if ext.eq_ignore_ascii_case("pbm") { "PBM" }
+    else if ext.eq_ignore_ascii_case("txt") { "Text" }
+    else { "Document" }
+}
+
 impl GuiApp for FilesApp {
     const APP_ID: u8 = 0;
 
@@ -21,7 +62,7 @@ impl GuiApp for FilesApp {
         let (c, sub) = if dark {
             (crate::sdk::palette::TEXT, crate::sdk::palette::SECONDARY)
         } else {
-            (0x172038, 0x5b6a88)
+            (0x172038, 0x52627d)
         };
         let soft = if dark { crate::sdk::palette::CARD } else { 0xe9eef9 };
         let card = if dark { crate::sdk::palette::FIELD } else { 0xfefeff };
@@ -38,38 +79,34 @@ impl GuiApp for FilesApp {
         let list_w = (w - insp_w - 44).max(120);
         let want_trash = snap.trash != 0;
 
-        let bar_y = y + s(56);
-        let btn_h = s(31);
+        let layout = Commands::layout(w, h, sc, want_trash);
+        let bar_y = y + layout.top;
+        let btn_h = layout.height;
         let trash_lbl = if want_trash { "< Home" } else { "Trash  T" };
-        let trash_w = g.text_width(trash_lbl, 0) + s(24);
-        g.button(x + 16, bar_y, trash_w, btn_h, 9, trash_lbl, soft, 256, accent, sub, 30);
-        let new_x = x + 16 + trash_w + 8;
+        g.button(x + 16, bar_y, layout.trash_w, btn_h, 5, trash_lbl, soft, 256, c, sub, 30);
         let new_lbl = "+  New file";
-        let new_w = g.text_width(new_lbl, 0) + s(24);
         if !want_trash {
-            g.button(new_x, bar_y, new_w, btn_h, 9, new_lbl, crate::sdk::palette::PRIMARY, 256, WHITE, crate::sdk::palette::ACCENT, 95);
+            g.button(layout.new_x, bar_y, layout.new_w, btn_h, 5, new_lbl, crate::sdk::palette::PRIMARY, 256, WHITE, crate::sdk::palette::ACCENT, 95);
         }
         let used_count = snap.files.iter().filter(|f| f.name_len > 0).count();
-        let slot_info = fmt::<64>(format_args!(
-            "{}  /  {} of 8",
-            snap.store_status_str(),
-            used_count
-        ));
-        let sw = g.text_width(slot_info.str(), 0);
-        let min_slot_x = if want_trash { new_x } else { new_x + new_w + 10 };
-        if x + w - sw - 20 >= min_slot_x {
-            g.text(
-                x + w - sw - 20,
-                bar_y + (btn_h - s(18)) / 2,
-                slot_info.str(),
-                0,
-                sub,
-            );
-        }
-
-        let list_y0 = bar_y + btn_h + s(13);
+        let list_y0 = y + s(100);
         let row_step = s(36);
         let row_h = s(32);
+        let ic_sz = s(18).min(row_h - 6);
+        let name_x = x + 32 + ic_sz;
+        let size_right = x + 16 + list_w - 12;
+        let type_x = size_right - s(188);
+        let show_type = type_x - name_x >= s(130);
+        let header_y = list_y0 - s(21);
+        g.text(name_x, header_y, "Name", 0, sub);
+        if show_type {
+            g.text(type_x, header_y, "Type", 0, sub);
+        }
+        if size_right - name_x >= s(100) {
+            g.text(size_right - g.text_width("Size", 0), header_y, "Size", 0, sub);
+        }
+        g.text(w - insp_w - 4, header_y, "Preview", 0, sub);
+        g.divider(16, list_y0 - 2, list_w, sub, 50);
         let mut k = 0i32;
         for (j, f) in snap.files.iter().enumerate() {
             if f.name_len == 0 || f.trash() != want_trash {
@@ -81,9 +118,8 @@ impl GuiApp for FilesApp {
                 break;
             }
             if j == snap.sel as usize {
-                g.border_rect(x + 16, v, list_w, row_h, 10, active, 256, accent, 85);
-            } else if (k - 1) % 2 == 0 {
-                g.rect(x + 16, v, list_w, row_h, 9, soft, 70);
+                g.rect(x + 16, v, list_w, row_h, 5, active, 256);
+                g.rect(x + 16, v + s(6), s(3), row_h - s(12), s(2), accent, 256);
             }
             let table_sep = preview::separator(f.name_str());
             let col = if f.locked() {
@@ -97,7 +133,6 @@ impl GuiApp for FilesApp {
             } else {
                 0
             };
-            let ic_sz = s(18).min(row_h - 6);
             g.vector_badge(
                 x + 24,
                 v + (row_h - ic_sz) / 2,
@@ -113,8 +148,9 @@ impl GuiApp for FilesApp {
             };
             let btxt = fmt::<32>(format_args!("{} B", n));
             let bw = g.text_width(btxt.str(), 0);
-            let name_x = x + 30 + ic_sz;
-            let name_max = (list_w - (name_x - (x + 16)) - bw - 20).max(20);
+            let show_size = size_right - name_x >= s(100);
+            let right = if show_type { type_x - 10 } else if show_size { size_right - bw - 8 } else { size_right };
+            let name_max = (right - name_x).max(1);
             g.text(
                 name_x,
                 v + (row_h - s(18)) / 2,
@@ -122,7 +158,12 @@ impl GuiApp for FilesApp {
                 0,
                 c,
             );
-            g.text(x + 16 + list_w - bw - 12, v + (row_h - s(18)) / 2, btxt.str(), 0, sub);
+            if show_type {
+                g.text(type_x, v + (row_h - s(18)) / 2, type_label(f.name_str()), 0, sub);
+            }
+            if show_size {
+                g.text(size_right - bw, v + (row_h - s(18)) / 2, btxt.str(), 0, sub);
+            }
         }
         if k == 0 {
             g.text(
@@ -267,6 +308,34 @@ impl GuiApp for FilesApp {
 
         g.divider(x + 16, foot_top - 8, w - 32, sub, 42);
         let ab_h = s(34).min(foot_h - 10);
+        if snap.mode == 0 {
+            let location = fmt::<72>(format_args!(
+                "{}   /   {}",
+                snap.store_status_str(),
+                if want_trash { "Trash" } else { "Home" }
+            ));
+            let slots = fmt::<32>(format_args!("{} of {} slots used", used_count, snap.files.len()));
+            let left = if layout.inline || !selected { 20 } else if want_trash {
+                layout.new_x + 8
+            } else {
+                layout.new_x + layout.new_w + 16
+            };
+            let status_y = if layout.inline || !selected {
+                foot_top + (ab_h - s(18)) / 2
+            } else {
+                bar_y + (btn_h - s(18)) / 2
+            };
+            let sw = g.text_width(slots.str(), 0);
+            let mut right = w - 20;
+            if right - left >= sw + g.text_width(location.str(), 0) + s(28) {
+                right -= sw;
+                g.text(right, status_y, slots.str(), 0, sub);
+                right -= s(14);
+            }
+            if right > left {
+                g.text(left, status_y, g.fit(location.str(), right - left), 0, c);
+            }
+        }
         if snap.mode != 0 {
             let label = match snap.mode {
                 b'd' => "Copy to",
@@ -288,7 +357,12 @@ impl GuiApp for FilesApp {
                 80,
             );
             let nf = fmt::<40>(format_args!("{}_", snap.name_str()));
-            g.text(field_x + 10, foot_top + (ab_h - s(18)) / 2, nf.str(), 0, c);
+            let field_w = (w - apply_w - field_x - 44).max(0);
+            let mut visible = nf.str();
+            while !visible.is_empty() && g.text_width(visible, 0) > field_w {
+                visible = &visible[1..];
+            }
+            g.text(field_x + 10, foot_top + (ab_h - s(18)) / 2, visible, 0, c);
             g.button(
                 x + w - apply_w - 16,
                 foot_top + 2,
@@ -311,21 +385,26 @@ impl GuiApp for FilesApp {
                 if f.locked() { "Unlock" } else { "Lock" },
                 if want_trash { "Erase" } else { "Trash" },
             ];
-            let step = (w - 32) / 6;
+            let step = layout.step;
+            let cmd_y = layout.actions_y - TITLE_H;
+            let cmd_h = if layout.inline { layout.height } else { ab_h };
+            if layout.inline {
+                g.rect(layout.actions_x - s(10), cmd_y + 3, 1, cmd_h - 6, 0, sub, 70);
+            }
             for (j, label) in labels.iter().enumerate() {
                 if want_trash && matches!(j, 1..=3) {
                     continue;
                 }
-                let u = x + 16 + step * j as i32;
+                let u = layout.actions_x + step * j as i32;
                 let bw = step - 6;
                 let danger = j == 5;
                 g.button(
                     u,
-                    foot_top + 2,
+                    cmd_y,
                     bw,
-                    ab_h,
-                    10,
-                    label,
+                    cmd_h,
+                    5,
+                    g.fit(label, bw - 4),
                     if danger && dark {
                         0x3a2029
                     } else if danger {
@@ -381,20 +460,28 @@ impl GuiApp for FilesApp {
         }
         let insp_w = (w * 34 / 100).clamp(s(216).min(w / 2), s(360).min(w / 2));
         let list_right = w - insp_w - 28;
-        let bar_y0 = s(56);
-        let btn_h = s(31);
-        let bar_y1 = bar_y0 + btn_h + 2;
-        let list_y0 = bar_y0 + btn_h + s(13);
+        let list_y0 = s(100);
         let row_step = s(36);
         let want_trash = snap.trash != 0;
-        let trash_lbl = if want_trash { "< Home" } else { "Trash  T" };
-        let trash_w = atlas_text_width(trash_lbl, 0) + s(24);
-        let new_x = 16 + trash_w + 8;
-        let new_w = atlas_text_width("+  New file", 0) + s(24);
-        if (bar_y0..bar_y1).contains(&b) {
-            if a >= 16 && a < 16 + trash_w {
+        let layout = Commands::layout(w, wh, sc, want_trash);
+        let cmd_h = if layout.inline { layout.height } else { s(34).min(foot_h - 10) };
+        if (layout.actions_y..layout.actions_y + cmd_h).contains(&b) && a >= layout.actions_x {
+            let f = &snap.files[(snap.sel as usize).min(7)];
+            let offset = a - layout.actions_x;
+            if f.name_len == 0 || f.trash() != want_trash || offset % layout.step >= layout.step - 6 {
+                return;
+            }
+            let n = (offset / layout.step) as usize;
+            let actions = [13u8, b'r', b'd', b'c', b'p', 144];
+            if let Some(&key) = actions.get(n) {
+                if !want_trash || matches!(n, 0 | 4 | 5) {
+                    send_intent(ipc_h, sid, INTENT_FILE_KEY, key as u32, 0, &[]);
+                }
+            }
+        } else if (layout.top..layout.top + layout.height).contains(&b) {
+            if a >= 16 && a < 16 + layout.trash_w {
                 send_intent(ipc_h, sid, INTENT_FILE_KEY, b't' as u32, 0, &[]);
-            } else if !want_trash && a >= new_x && a < new_x + new_w {
+            } else if !want_trash && a >= layout.new_x && a < layout.new_x + layout.new_w {
                 send_intent(ipc_h, sid, INTENT_FILE_KEY, b'n' as u32, 0, &[]);
             }
         } else if b >= list_y0 && b < foot_top - 10 && a > 16 && a < list_right {
@@ -410,14 +497,6 @@ impl GuiApp for FilesApp {
                     send_intent(ipc_h, sid, INTENT_FILE_KEY, 13, 0, &[]);
                 } else {
                     send_intent(ipc_h, sid, INTENT_FILE_SELECT, j as u32, 0, &[]);
-                }
-            }
-        } else if b >= foot_top && b < foot_top + s(38) && a >= 16 && a < w - 16 {
-            let n = ((a - 16) / ((w - 32) / 6).max(1)) as usize;
-            let actions = [13u8, b'r', b'd', b'c', b'p', 144];
-            if let Some(&key) = actions.get(n) {
-                if !want_trash || matches!(n, 0 | 4 | 5) {
-                    send_intent(ipc_h, sid, INTENT_FILE_KEY, key as u32, 0, &[]);
                 }
             }
         }

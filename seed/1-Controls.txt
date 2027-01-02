@@ -13,7 +13,7 @@ Files hold up to 2048 ASCII bytes each.
 Desktop
 F11 changes desks. F12 finds apps or files.
 Use Ctrl+U to center a snapped window.
-Hover on a dock icon to see its shortcut.
+Hover on a taskbar icon to see its shortcut.
 
 Terminal
 Type help and press Return for commands.

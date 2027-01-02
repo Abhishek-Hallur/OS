@@ -39,7 +39,9 @@ The launcher uses one vCPU, software emulation, below-normal priority and 192 Mi
 
 ## Controls
 
-Ctrl+G opens the system menu, Ctrl+K opens quick controls and Ctrl+O shows both desktops. The dock shows keyboard shortcuts on hover. F11 switches between two desks, F12 finds apps and documents, Tab cycles windows and Escape closes. Drag title bars. Window controls close, minimize and maximize or restore. Ctrl+L, Ctrl+R and Ctrl+U snap left, snap right and center. Apps have one window each. Reopening one moves it to the active desk. The menu bar timer shows guest uptime.
+Click **Luma** or press **Ctrl+G** to open the launcher. Select an app or start typing a name to search. **Ctrl+K** opens quick controls and **Ctrl+O** shows both desktops. Hover over a taskbar icon for its shortcut. Click the active app to minimize it and click again to restore it. The timer on the right shows guest uptime and opens Alerts.
+
+**F11** switches desks, **F12** searches apps and documents, **Tab** cycles windows and **Esc** closes. Drag a title bar to move a window. Its right-side buttons minimize, maximize or restore, and close. **Ctrl+L**, **Ctrl+R** and **Ctrl+U** snap left, snap right and center. Apps have one window each. Reopening one moves it to the active desk.
 
 | Key | Component | Supported operations |
 |---|---|---|
